@@ -10,3 +10,4 @@ notebooks
 reports
 .DS_Store
 mlflow.db
+models/retrained/

@@ -1,6 +1,9 @@
+import logging
+import zlib
 import pytest
 from fastapi.testclient import TestClient
-from final_project.serving.api import app
+from pydantic import ValidationError
+from final_project.serving.api import app, predict_churn
 from final_project.serving.adapter import MODEL_FEATURE_NAMES, encode_raw_profile
 from final_project.serving.schemas import CustomerProfileRaw
 from final_project.registry import ModelBundle
@@ -263,3 +266,169 @@ def test_validation_errors_and_boundary_handling(client):
     incomplete_features = {col: 0.1 for col in MODEL_FEATURE_NAMES[:15]}
     resp_missing = client.post("/predict", json={"features": incomplete_features})
     assert resp_missing.status_code == 422
+
+
+def _make_validation_error() -> ValidationError:
+    try:
+        CustomerProfileRaw.model_validate({})
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("Expected ValidationError")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        FileNotFoundError("Model artifact not found"),
+        ValueError("SHA-256 mismatch for model artifact"),
+        OSError("Permission denied reading model"),
+        zlib.error("Corrupted compressed model artifact"),
+    ],
+)
+def test_startup_and_lazy_model_load_domain_failures(monkeypatch, caplog, exc):
+    def _raise_load(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(ModelBundle, "load", _raise_load)
+    app.state.bundle = None
+    app.state.explainer = None
+    app.state.load_error = None
+
+    try:
+        with caplog.at_level(logging.ERROR, logger="final_project.serving.api"):
+            with TestClient(app) as tc:
+                assert any(
+                    r.levelno == logging.ERROR and "Failed to load ModelBundle on startup" in r.message
+                    for r in caplog.records
+                )
+
+                health_resp = tc.get("/health")
+                assert health_resp.status_code == 200
+                assert health_resp.json()["algorithm"] == "unloaded"
+
+                ready_resp = tc.get("/ready")
+                assert ready_resp.status_code == 503
+
+                caplog.clear()
+                pred_resp = tc.post("/predict", json=make_full_raw_profile())
+                assert pred_resp.status_code == 503
+                assert any(
+                    r.levelno == logging.ERROR and "Failed to load ModelBundle" in r.message
+                    for r in caplog.records
+                )
+    finally:
+        app.state.bundle = None
+        app.state.explainer = None
+        app.state.load_error = None
+
+
+@pytest.mark.parametrize(
+    "endpoint,target_name,payload_factory",
+    [
+        ("/predict", "resolve_to_dataframe", lambda: make_full_raw_profile()),
+        ("/predict/batch", "encode_batch_profiles", lambda: {"items": [make_full_raw_profile()]}),
+        ("/explain", "resolve_to_dataframe", lambda: make_full_raw_profile()),
+    ],
+)
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: ValueError("invalid feature value"),
+        lambda: TypeError("unexpected feature type"),
+        _make_validation_error,
+    ],
+)
+def test_input_resolution_domain_errors_return_422(
+    client, monkeypatch, endpoint, target_name, payload_factory, exc_factory
+):
+    def _raise_input(*args, **kwargs):
+        raise exc_factory()
+
+    monkeypatch.setattr(f"final_project.serving.api.{target_name}", _raise_input)
+    resp = client.post(endpoint, json=payload_factory())
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("SHAP TreeExplainer failure"),
+        ValueError("SHAP shape mismatch"),
+    ],
+)
+def test_explain_computation_domain_errors_return_500_and_log_error(
+    client, monkeypatch, caplog, exc
+):
+    def _raise_explain(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr("final_project.serving.api.explain_customer_instance", _raise_explain)
+    with caplog.at_level(logging.ERROR, logger="final_project.serving.api"):
+        resp = client.post("/explain", json=make_full_raw_profile())
+    assert resp.status_code == 500
+    assert any(
+        r.levelno == logging.ERROR and "Error computing SHAP explanation" in r.message
+        for r in caplog.records
+    )
+
+
+class _UnexpectedNonDomainError(Exception):
+    """Sentinel non-domain exception that must not be swallowed by narrow handlers."""
+
+
+def test_unexpected_non_domain_exception_propagates_on_startup(monkeypatch):
+    def _raise_unexpected(*args, **kwargs):
+        raise _UnexpectedNonDomainError("bug outside domain exceptions")
+
+    monkeypatch.setattr(ModelBundle, "load", _raise_unexpected)
+    app.state.bundle = None
+    try:
+        with pytest.raises(_UnexpectedNonDomainError):
+            with TestClient(app):
+                pass
+    finally:
+        app.state.bundle = None
+
+
+@pytest.mark.parametrize(
+    "target_attr,clear_bundle,endpoint,payload_factory",
+    [
+        ("final_project.registry.ModelBundle.load", True, "/predict", lambda: make_full_raw_profile()),
+        ("final_project.serving.api.resolve_to_dataframe", False, "/predict", lambda: make_full_raw_profile()),
+        ("final_project.serving.api.resolve_to_dataframe", False, "/explain", lambda: make_full_raw_profile()),
+        (
+            "final_project.serving.api.encode_batch_profiles",
+            False,
+            "/predict/batch",
+            lambda: {"items": [make_full_raw_profile()]},
+        ),
+        ("final_project.serving.api.explain_customer_instance", False, "/explain", lambda: make_full_raw_profile()),
+    ],
+)
+def test_unexpected_non_domain_exceptions_propagate(
+    client, monkeypatch, target_attr, clear_bundle, endpoint, payload_factory
+):
+    def _raise_unexpected(*args, **kwargs):
+        raise _UnexpectedNonDomainError("bug outside domain exceptions")
+
+    saved_bundle = app.state.bundle
+    try:
+        if clear_bundle:
+            app.state.bundle = None
+        monkeypatch.setattr(target_attr, _raise_unexpected)
+        with pytest.raises(_UnexpectedNonDomainError):
+            client.post(endpoint, json=payload_factory())
+    finally:
+        app.state.bundle = saved_bundle
+
+
+def test_predict_docstring_and_openapi_reference_dynamic_threshold(client):
+    doc = predict_churn.__doc__ or ""
+    assert "0.12" not in doc
+    assert "metadata.optimal_threshold" in doc
+
+    openapi_resp = client.get("/openapi.json")
+    assert openapi_resp.status_code == 200
+    predict_desc = openapi_resp.json()["paths"]["/predict"]["post"]["description"]
+    assert "0.12" not in predict_desc
+    assert "metadata.optimal_threshold" in predict_desc

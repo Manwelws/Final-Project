@@ -2,12 +2,16 @@
 
 from contextlib import asynccontextmanager
 import logging
+import lzma
 import os
 from pathlib import Path
+import pickle
 import time
 from typing import Any
+import zlib
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +35,29 @@ from final_project.serving.adapter import (
 
 MODELS_DIR = Path(os.environ.get("CHURN_MODELS_DIR", "models"))
 
+_MODEL_LOAD_ERRORS = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    EOFError,
+    ImportError,
+    RuntimeError,
+    pickle.UnpicklingError,
+    zlib.error,
+    lzma.LZMAError,
+)
+_INPUT_RESOLUTION_ERRORS = (ValidationError, ValueError, TypeError, KeyError)
+_SHAP_EXPLAIN_ERRORS = (
+    ValueError,
+    TypeError,
+    LookupError,
+    AttributeError,
+    RuntimeError,
+    ArithmeticError,
+)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -40,7 +67,7 @@ async def lifespan(app: FastAPI):
         try:
             app.state.bundle = ModelBundle.load(model_dir=models_dir)
             logger.info("Successfully loaded ModelBundle from %s on startup", models_dir)
-        except Exception as exc:
+        except _MODEL_LOAD_ERRORS as exc:
             app.state.bundle = None
             app.state.load_error = str(exc)
             logger.error("Failed to load ModelBundle on startup from %s: %s", models_dir, exc, exc_info=True)
@@ -66,7 +93,7 @@ def get_model_bundle() -> ModelBundle:
         app.state.bundle = bundle
         logger.info("Successfully loaded ModelBundle from %s on lazy initialization", models_dir)
         return bundle
-    except Exception as exc:
+    except _MODEL_LOAD_ERRORS as exc:
         logger.error("Failed to load ModelBundle from %s: %s", models_dir, exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -155,12 +182,12 @@ def predict_churn(request: CustomerPredictionRequest) -> SinglePredictionRespons
     """Predict churn probability and operational risk tier for a single customer.
 
     Accepts either raw customer profile fields (CRM attributes) or preprocessed 27 numeric feature vectors.
-    Decision threshold applied: Cost-optimal threshold (0.12).
+    Decision threshold applied: Cost-Optimal Cutoff dynamically loaded from ``metadata.optimal_threshold``.
     """
     bundle = get_model_bundle()
     try:
         df = resolve_to_dataframe(request)
-    except Exception as exc:
+    except _INPUT_RESOLUTION_ERRORS as exc:
         logger.warning("Validation failed resolving single prediction input: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -194,7 +221,7 @@ def predict_churn_batch(request: BatchPredictionRequest) -> BatchPredictionRespo
     bundle = get_model_bundle()
     try:
         batch_df = encode_batch_profiles(request.items)
-    except Exception as exc:
+    except _INPUT_RESOLUTION_ERRORS as exc:
         logger.warning("Validation failed resolving batch prediction input: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -255,7 +282,7 @@ def explain_customer(request: CustomerPredictionRequest) -> CustomerExplainRespo
     bundle = get_model_bundle()
     try:
         df = resolve_to_dataframe(request)
-    except Exception as exc:
+    except _INPUT_RESOLUTION_ERRORS as exc:
         logger.warning("Validation failed resolving explain request input: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -270,7 +297,7 @@ def explain_customer(request: CustomerPredictionRequest) -> CustomerExplainRespo
             feature_names=MODEL_FEATURE_NAMES,
             explainer=explainer,
         )
-    except Exception as exc:
+    except _SHAP_EXPLAIN_ERRORS as exc:
         logger.error("Error computing SHAP explanation: %s", exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
