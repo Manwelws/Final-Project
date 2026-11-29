@@ -40,6 +40,7 @@ _MODEL_LOAD_ERRORS = (
     ValueError,
     TypeError,
     KeyError,
+    IndexError,  # Joblib's unpickler can raise this for malformed artifacts.
     AttributeError,
     EOFError,
     ImportError,
@@ -48,7 +49,7 @@ _MODEL_LOAD_ERRORS = (
     zlib.error,
     lzma.LZMAError,
 )
-_INPUT_RESOLUTION_ERRORS = (ValidationError, ValueError, TypeError, KeyError)
+_INPUT_RESOLUTION_ERRORS = (ValidationError, ValueError, TypeError, KeyError, OverflowError)
 _SHAP_EXPLAIN_ERRORS = (
     ValueError,
     TypeError,

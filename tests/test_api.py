@@ -283,6 +283,7 @@ def _make_validation_error() -> ValidationError:
         ValueError("SHA-256 mismatch for model artifact"),
         OSError("Permission denied reading model"),
         zlib.error("Corrupted compressed model artifact"),
+        IndexError("Malformed legacy model artifact"),
     ],
 )
 def test_startup_and_lazy_model_load_domain_failures(monkeypatch, caplog, exc):
@@ -335,6 +336,7 @@ def test_startup_and_lazy_model_load_domain_failures(monkeypatch, caplog, exc):
     [
         lambda: ValueError("invalid feature value"),
         lambda: TypeError("unexpected feature type"),
+        lambda: OverflowError("feature value outside float range"),
         _make_validation_error,
     ],
 )
