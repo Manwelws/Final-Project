@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import json
 import logging
+import lzma
 from pathlib import Path
+from pickle import UnpicklingError
 from typing import Any
+from urllib.parse import unquote, urlsplit
+import zlib
 
 logger = logging.getLogger(__name__)
 
 import numpy as np
 import pandas as pd
 import streamlit as st
+from mlflow.exceptions import MlflowException
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from final_project.data import load_features_and_target
 from final_project.evaluation import compute_metrics_at_threshold
@@ -31,11 +38,20 @@ def load_clean_dataset(data_dir: str = "data/processed") -> tuple[pd.DataFrame, 
 
 
 
+class ModelArtifactLoadError(ValueError):
+    """The production model artifact is missing, corrupt, or incompatible."""
+
+
 @st.cache_resource(show_spinner=False)
 def load_model_bundle(model_dir: str = "models") -> ModelBundle:
     """Load and cache the trained production ModelBundle."""
-    path = Path(model_dir)
-    return ModelBundle.load(path)
+    try:
+        return ModelBundle.load(Path(model_dir))
+    except (
+        OSError, ValueError, EOFError, UnpicklingError, ImportError, LookupError,
+        AttributeError, TypeError, RuntimeError, lzma.LZMAError, zlib.error,
+    ) as exc:
+        raise ModelArtifactLoadError(str(exc)) from exc
 
 
 @st.cache_data(show_spinner=False)
@@ -44,8 +60,15 @@ def load_metadata(model_dir: str = "models") -> dict[str, Any]:
     meta_path = Path(model_dir) / "metadata.json"
     if not meta_path.exists():
         return {}
-    with open(meta_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with meta_path.open(encoding="utf-8") as f:
+            metadata = json.load(f)
+        if not isinstance(metadata, dict):
+            raise ValueError("Expected a JSON object")
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed reading model metadata from %s: %s", meta_path, exc)
+        return {}
+    return metadata
 
 
 @st.cache_data(show_spinner=False)
@@ -117,23 +140,27 @@ def load_feature_psi_matrix(
     return pd.DataFrame(weekly_records)
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, ttl=60)
 def load_mlflow_runs(
     tracking_uri: str = "sqlite:///mlflow.db",
     experiment_name: str = "churn_retraining_optimization",
 ) -> pd.DataFrame:
     """Retrieve MLflow experiment runs or return an empty DataFrame if store is absent/empty."""
     try:
-        import mlflow
-        from pathlib import Path
-
-        db_file = Path("mlflow.db")
-        mlflow_dir = Path("mlruns")
-
-        # Determine effective tracking URI
         effective_uri = tracking_uri
-        if not db_file.exists() and mlflow_dir.exists():
-            effective_uri = "file:./mlruns"
+        if tracking_uri.startswith(("sqlite:", "sqlite+")):
+            sqlite_url = make_url(tracking_uri)
+            db_file = sqlite_url.database
+            if db_file and sqlite_url.query.get("uri") == "true" and db_file.startswith("file:"):
+                db_file = None if sqlite_url.query.get("mode") == "memory" else unquote(urlsplit(db_file).path)
+            if db_file and db_file != ":memory:" and not Path(db_file).is_file():
+                if tracking_uri == "sqlite:///mlflow.db" and Path("mlruns").is_dir():
+                    effective_uri = "file:./mlruns"
+                else:
+                    logger.debug("MLflow tracking store is missing at %s", db_file)
+                    return pd.DataFrame()
+
+        import mlflow
 
         mlflow.set_tracking_uri(effective_uri)
         exp = mlflow.get_experiment_by_name(experiment_name)
@@ -145,7 +172,7 @@ def load_mlflow_runs(
                 elif "run_name" not in runs_df.columns:
                     runs_df["run_name"] = runs_df["run_id"]
                 return runs_df
-    except Exception as exc:
+    except (MlflowException, SQLAlchemyError, OSError, ValueError) as exc:
         logger.warning("Failed loading MLflow runs from %s: %s", tracking_uri, exc)
 
     return pd.DataFrame()
@@ -187,12 +214,16 @@ def compute_holdout_financial_impact(
     bundle: ModelBundle,
     X_test: pd.DataFrame,
     y_test: pd.Series,
-    cost_fn: float = 200.0,
-    cost_fp: float = 20.0,
+    cost_fn: float | None = None,
+    cost_fp: float | None = None,
     optimal_cutoff: float | None = None,
 ) -> dict[str, Any]:
     """Compute financial ROI and threshold comparison on the holdout test set."""
-    cost_matrix = CostMatrix(cost_fn=cost_fn, cost_fp=cost_fp)
+    defaults = CostMatrix()
+    cost_matrix = CostMatrix(
+        cost_fn=defaults.cost_fn if cost_fn is None else cost_fn,
+        cost_fp=defaults.cost_fp if cost_fp is None else cost_fp,
+    )
     cutoff = optimal_cutoff if optimal_cutoff is not None else bundle.metadata.optimal_threshold
 
     y_prob = bundle.predict_proba(X_test)

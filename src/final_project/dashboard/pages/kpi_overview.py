@@ -11,6 +11,7 @@ import streamlit as st
 logger = logging.getLogger(__name__)
 
 from final_project.data import get_stratified_split
+from final_project.domain.cost import CostMatrix
 from final_project.dashboard.state import (
     load_clean_dataset,
     load_model_bundle,
@@ -78,40 +79,38 @@ def build_human_readable_cohort_df(df: pd.DataFrame) -> pd.DataFrame:
     return display_df
 
 
+def _segment_churn_rates(df: pd.DataFrame) -> dict[str, tuple[float, str]]:
+    segments = (
+        ("Month-to-month", "Contract_Month-to-month", 1, "#EF4444"),
+        ("Two-year", "Contract_Two year", 1, "#10B981"),
+        ("Electronic check", "Payment Method_Electronic check", 1, "#EF4444"),
+        ("Automatic credit card", "Payment Method_Credit card (automatic)", 1, "#10B981"),
+        ("Fiber optic", "Internet Service_Fiber optic", 1, "#EF4444"),
+        ("DSL", "Internet Service_DSL", 1, "#10B981"),
+        ("No tech support", "Tech Support", 0, "#F59E0B"),
+        ("Tech support", "Tech Support", 1, "#10B981"),
+    )
+    rates = {}
+    if "Churn Value" not in df.columns:
+        return rates
+    for label, column, flag, color in segments:
+        if column in df.columns:
+            outcomes = df.loc[df[column] == flag, "Churn Value"].dropna()
+            if not outcomes.empty:
+                rates[label] = (float((outcomes == 1).mean()), color)
+    return rates
+
+
 def generate_churn_drivers_chart(df: pd.DataFrame) -> go.Figure:
     """Generate comparative horizontal bar chart showing churn rates across key segments."""
-    drivers = []
-
-    if "Contract_Month-to-month" in df.columns:
-        m2m = df[df["Contract_Month-to-month"] == 1]["Churn Value"].mean() * 100
-        two_yr = df[df["Contract_Two year"] == 1]["Churn Value"].mean() * 100
-        drivers.append(("Month-to-Month Contract", m2m, "#EF4444"))
-        drivers.append(("Two-Year Contract", two_yr, "#10B981"))
-
-    if "Payment Method_Electronic check" in df.columns:
-        echeck = df[df["Payment Method_Electronic check"] == 1]["Churn Value"].mean() * 100
-        auto_cc = df[df["Payment Method_Credit card (automatic)"] == 1]["Churn Value"].mean() * 100
-        drivers.append(("Payment: Electronic Check", echeck, "#EF4444"))
-        drivers.append(("Payment: Credit Card (Auto)", auto_cc, "#10B981"))
-
-    if "Internet Service_Fiber optic" in df.columns:
-        fiber = df[df["Internet Service_Fiber optic"] == 1]["Churn Value"].mean() * 100
-        dsl = df[df["Internet Service_DSL"] == 1]["Churn Value"].mean() * 100
-        drivers.append(("Service: Fiber Optic", fiber, "#EF4444"))
-        drivers.append(("Service: DSL", dsl, "#10B981"))
-
-    if "Tech Support" in df.columns:
-        no_tech = df[df["Tech Support"] == 0]["Churn Value"].mean() * 100
-        has_tech = df[df["Tech Support"] == 1]["Churn Value"].mean() * 100
-        drivers.append(("No Tech Support", no_tech, "#F59E0B"))
-        drivers.append(("With Tech Support", has_tech, "#10B981"))
+    drivers = _segment_churn_rates(df)
 
     if not drivers:
         return style_plotly_figure(go.Figure())
 
-    labels = [d[0] for d in drivers]
-    rates = [d[1] for d in drivers]
-    colors = [d[2] for d in drivers]
+    labels = list(drivers)
+    rates = [rate * 100 for rate, _ in drivers.values()]
+    colors = [color for _, color in drivers.values()]
     text_labels = [f"{r:.1f}%" for r in rates]
 
     fig = go.Figure()
@@ -135,7 +134,7 @@ def generate_churn_drivers_chart(df: pd.DataFrame) -> go.Figure:
         yaxis_title="Segment Driver",
         height=380,
         margin=dict(l=170, r=40, t=50, b=40),
-        xaxis=dict(range=[0, 55]),
+        xaxis=dict(range=[0, 100]),
     )
     return fig
 
@@ -152,7 +151,7 @@ def render_kpi_overview_page() -> None:
     try:
         X, y, full_df = load_clean_dataset()
         bundle = load_model_bundle()
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         logger.error("Failed to load dataset or model bundle: %s", exc, exc_info=True)
         st.info("ℹ️ No trained model bundle or processed dataset found in `models/` or `data/processed/`. Run `churn train` to generate production artifacts.")
         return
@@ -162,9 +161,10 @@ def render_kpi_overview_page() -> None:
         return
 
     # Split for holdout evaluation
-    _, X_test, _, y_test = get_stratified_split(X, y)
+    _, X_test, _, y_test = get_stratified_split(X, y, random_state=bundle.metadata.random_state)
 
     # 2. Financial Economics Configuration Controls
+    default_costs = CostMatrix()
     with st.expander("⚙️ Financial Cost Matrix Parameters", expanded=False):
         c_col1, c_col2, c_col3 = st.columns([1, 1, 1])
         with c_col1:
@@ -172,7 +172,7 @@ def render_kpi_overview_page() -> None:
                 "Cost of Missed Churner (C_FN)",
                 min_value=50.0,
                 max_value=500.0,
-                value=200.0,
+                value=default_costs.cost_fn,
                 step=10.0,
                 help="Financial penalty when an at-risk customer churns undetected.",
             )
@@ -181,7 +181,7 @@ def render_kpi_overview_page() -> None:
                 "Cost of Retention Incentive (C_FP)",
                 min_value=5.0,
                 max_value=100.0,
-                value=20.0,
+                value=default_costs.cost_fp,
                 step=5.0,
                 help="Cost of discount, promotion, or outreach given to a retained customer.",
             )
@@ -262,7 +262,8 @@ def render_kpi_overview_page() -> None:
     with chart_col1:
         st.markdown("#### 💵 Financial Loss Reduction by Strategy")
         st.caption(
-            f"Holdout Test Set ($N=1,409$). Cost matrix: Missed Churn = ${cost_fn:,.0f}, Retention Offer = ${cost_fp:,.0f}."
+            f"Holdout test set ($N={impact['total_holdout_samples']:,}$). "
+            f"Missed churn costs ${cost_fn:,.0f} and a retention offer costs ${cost_fp:,.0f}."
         )
 
         def_cost = impact["default"]["total_cost"]
@@ -305,7 +306,7 @@ def render_kpi_overview_page() -> None:
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         )
         style_plotly_figure(fig_loss)
-        st.plotly_chart(fig_loss, use_container_width=True)
+        st.plotly_chart(fig_loss, width="stretch")
 
     with chart_col2:
         st.markdown("#### 📊 Customer Portfolio Breakdown")
@@ -342,7 +343,7 @@ def render_kpi_overview_page() -> None:
             ],
         )
         style_plotly_figure(fig_pie)
-        st.plotly_chart(fig_pie, use_container_width=True)
+        st.plotly_chart(fig_pie, width="stretch")
 
     # 6. Detailed Comparison Table
     st.markdown("#### 📋 Strategy Benchmark Details")
@@ -370,7 +371,7 @@ def render_kpi_overview_page() -> None:
             },
         ]
     )
-    st.dataframe(comp_df, hide_index=True, use_container_width=True)
+    st.dataframe(comp_df, hide_index=True, width="stretch")
 
     st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 2rem 0;'>", unsafe_allow_html=True)
 
@@ -380,54 +381,27 @@ def render_kpi_overview_page() -> None:
 
     driver_col1, driver_col2 = st.columns([1.3, 1])
 
+    cohort = full_df if full_df is not None else X.assign(**{"Churn Value": y})
+    fig_drivers = generate_churn_drivers_chart(cohort)
     with driver_col1:
-        if full_df is not None:
-            fig_drivers = generate_churn_drivers_chart(full_df)
-            st.plotly_chart(fig_drivers, use_container_width=True)
+        if fig_drivers.data:
+            st.plotly_chart(fig_drivers, width="stretch")
         else:
-            st.info("Full customer dataset not loaded.")
+            st.info("Observed churn rates are unavailable for these customer segments.")
 
     with driver_col2:
-        if full_df is not None and "Churn Value" in full_df.columns:
-            m2m_mask = full_df["Contract"] == "Month-to-month" if "Contract" in full_df.columns else pd.Series(False, index=full_df.index)
-            two_yr_mask = full_df["Contract"] == "Two year" if "Contract" in full_df.columns else pd.Series(False, index=full_df.index)
-            echeck_mask = full_df["Payment Method"] == "Electronic check" if "Payment Method" in full_df.columns else pd.Series(False, index=full_df.index)
-            card_mask = full_df["Payment Method"] == "Credit card (automatic)" if "Payment Method" in full_df.columns else pd.Series(False, index=full_df.index)
-            no_tech_mask = full_df["Tech Support"] == "No" if "Tech Support" in full_df.columns else pd.Series(False, index=full_df.index)
-            tech_mask = full_df["Tech Support"] == "Yes" if "Tech Support" in full_df.columns else pd.Series(False, index=full_df.index)
-
-            m2m_rate = (full_df.loc[m2m_mask, "Churn Value"] == 1).mean() * 100 if m2m_mask.any() else 42.7
-            two_yr_rate = (full_df.loc[two_yr_mask, "Churn Value"] == 1).mean() * 100 if two_yr_mask.any() else 2.8
-            echeck_rate = (full_df.loc[echeck_mask, "Churn Value"] == 1).mean() * 100 if echeck_mask.any() else 45.3
-            card_rate = (full_df.loc[card_mask, "Churn Value"] == 1).mean() * 100 if card_mask.any() else 15.2
-            no_tech_rate = (full_df.loc[no_tech_mask, "Churn Value"] == 1).mean() * 100 if no_tech_mask.any() else 31.2
-            tech_rate = (full_df.loc[tech_mask, "Churn Value"] == 1).mean() * 100 if tech_mask.any() else 15.2
-
-            takeaway_html = f"""
-            <div class="glass-card" style="height: 100%;">
-                <div style="font-weight: 700; font-size: 1.05rem; color: #FFFFFF; margin-bottom: 0.6rem;">
-                    💡 Executive Takeaways
-                </div>
-                <div style="font-size: 0.85rem; color: #D1D5DB; line-height: 1.6;">
-                    <p><b>1. Contract Commitment Gap:</b> Month-to-month subscribers experience an alarming <b>{m2m_rate:.1f}%</b> churn rate compared to only <b>{two_yr_rate:.1f}%</b> for two-year contracts.</p>
-                    <p><b>2. Payment Friction:</b> Electronic check payers churn at <b>{echeck_rate:.1f}%</b>—nearly 3× higher than automated credit card billing ({card_rate:.1f}%).</p>
-                    <p><b>3. Tech Support Shield:</b> Accounts without technical support churn at <b>{no_tech_rate:.1f}%</b> vs <b>{tech_rate:.1f}%</b> with support, proving support is a major retention anchor.</p>
-                    <p style="color: #60A5FA; margin-bottom: 0;"><b>Action:</b> Shift month-to-month users to annual terms with automatic billing incentives.</p>
-                </div>
-            </div>
-            """
+        segment_rates = _segment_churn_rates(cohort)
+        if segment_rates:
+            st.markdown("##### Observed churn by segment")
+            for left, right in (
+                ("Month-to-month", "Two-year"),
+                ("Electronic check", "Automatic credit card"),
+                ("No tech support", "Tech support"),
+            ):
+                rates = [f"{segment_rates[label][0]:.1%}" if label in segment_rates else "unavailable" for label in (left, right)]
+                st.markdown(f"{left}: {rates[0]} · {right}: {rates[1]}")
         else:
-            takeaway_html = """
-            <div class="glass-card" style="height: 100%;">
-                <div style="font-weight: 700; font-size: 1.05rem; color: #FFFFFF; margin-bottom: 0.6rem;">
-                    💡 Executive Takeaways
-                </div>
-                <div style="font-size: 0.85rem; color: #9CA3AF; line-height: 1.6;">
-                    <p>Cohort dataset not loaded. Run <code>churn train</code> to compute empirical customer drivers.</p>
-                </div>
-            </div>
-            """
-        st.markdown(takeaway_html, unsafe_allow_html=True)
+            st.info("No labeled customers are available for the segment comparison.")
 
     st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 2rem 0;'>", unsafe_allow_html=True)
 
@@ -440,10 +414,10 @@ def render_kpi_overview_page() -> None:
         with s_col1:
             target_cohort_size = st.number_input(
                 "Targeted At-Risk Customers",
-                min_value=100,
+                min_value=min(100, total_customers),
                 max_value=total_customers,
-                value=1200,
-                step=100,
+                value=min(1200, total_customers),
+                step=min(100, total_customers),
             )
         with s_col2:
             save_rate = st.slider(
@@ -459,7 +433,7 @@ def render_kpi_overview_page() -> None:
                 "Incentive Offer / Contact ($)",
                 min_value=5.0,
                 max_value=100.0,
-                value=20.0,
+                value=default_costs.cost_fp,
                 step=5.0,
             )
         with s_col4:
@@ -585,7 +559,7 @@ def render_kpi_overview_page() -> None:
         st.dataframe(
             filtered_cohort[available_cols].head(150),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
             height=260,
         )
 

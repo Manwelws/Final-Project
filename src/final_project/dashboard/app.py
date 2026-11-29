@@ -14,8 +14,9 @@ SRC_DIR = str(Path(__file__).resolve().parent.parent.parent)
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from final_project.dashboard.styles import apply_custom_styles, COLORS
-from final_project.dashboard.state import load_metadata
+from final_project.dashboard.styles import apply_custom_styles
+from final_project.dashboard.state import load_clean_dataset, load_metadata
+from final_project.simulation import SimulationConfig
 from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page
 from final_project.dashboard.pages.model_diagnostics import render_model_diagnostics_page
 from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page
@@ -40,10 +41,22 @@ def render_sidebar_status() -> None:
     """Render persistent sidebar brand header, system metadata, and status indicators."""
     meta = load_metadata()
     model_algo = meta.get("algorithm", "Unloaded")
-    optimal_cutoff = float(meta.get("optimal_threshold", 0.50))
-    feature_count = len(meta.get("features", [])) or 27
-    holdout_auc = float(meta.get("holdout_roc_auc", 0.0))
-    perf_label = f"{holdout_auc:.4f} ROC-AUC" if holdout_auc > 0 else "Uncalibrated"
+    optimal_cutoff = meta.get("optimal_threshold")
+    cutoff_label = f"{optimal_cutoff:.2f}" if optimal_cutoff is not None else "Unavailable"
+    feature_count = len(meta.get("features") or [])
+    holdout_auc = meta.get("holdout_roc_auc")
+    perf_label = f"{holdout_auc:.4f} ROC-AUC" if holdout_auc is not None else "Unavailable"
+    account_label = "Unavailable"
+    try:
+        X, _, _ = load_clean_dataset()
+    except (OSError, ValueError) as exc:
+        logger.warning("Unable to read the customer dataset for the sidebar: %s", exc)
+    else:
+        account_label = f"{len(X):,} accounts"
+        feature_count = feature_count or X.shape[1]
+    features_label = f"{feature_count} numeric" if feature_count else "Unavailable"
+    label_lag = SimulationConfig().label_delay_weeks
+    lag_unit = "week" if label_lag == 1 else "weeks"
     api_online = check_fastapi_health()
 
     with st.sidebar:
@@ -88,10 +101,10 @@ def render_sidebar_status() -> None:
             <div style="font-size: 0.82rem; color: #9CA3AF; line-height: 1.8;">
                 <div><b>Active Production:</b> <code style="color: #60A5FA;">{model_algo}</code></div>
                 <div><b>Production Holdout:</b> <code style="color: #EC4899;">{perf_label}</code></div>
-                <div><b>Optimal Cutoff:</b> <code style="color: #34D399;">{optimal_cutoff:.2f}</code></div>
-                <div><b>Input Features:</b> <code>{feature_count} numeric</code></div>
-                <div><b>Customer Base:</b> <code>7,043 accounts</code></div>
-                <div><b>Label Lag:</b> <code>2 weeks</code></div>
+                <div><b>Optimal Cutoff:</b> <code style="color: #34D399;">{cutoff_label}</code></div>
+                <div><b>Input Features:</b> <code>{features_label}</code></div>
+                <div><b>Customer Base:</b> <code>{account_label}</code></div>
+                <div><b>Label Lag:</b> <code>{label_lag} {lag_unit}</code></div>
                 <div><b>Retraining:</b> <code>Adaptive Exponential</code></div>
             </div>
             """,
@@ -99,8 +112,9 @@ def render_sidebar_status() -> None:
         )
 
         st.markdown("<div style='height: 0.8rem;'></div>", unsafe_allow_html=True)
-        if st.button("🔄 Reload Data & Clear Cache", use_container_width=True):
+        if st.button("🔄 Reload Data & Clear Cache", width="stretch"):
             st.cache_data.clear()
+            st.cache_resource.clear()
             st.rerun()
 
         st.markdown(
@@ -163,7 +177,7 @@ def main() -> None:
     # 4. Route to selected page with error boundary
     try:
         pg.run()
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         logger.error("Error rendering dashboard page: %s", exc, exc_info=True)
         st.error(f"⚠️ Error rendering page: {exc}")
         with st.expander("Show Detailed Error Traceback"):

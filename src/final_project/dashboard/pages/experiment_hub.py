@@ -161,22 +161,32 @@ def render_experiment_hub_page() -> None:
         return
 
     # 2. Executive Metrics Summary
-    total_trials = len(runs_df)
-    completed_trials = len(runs_df[runs_df.get("tags.status", "") == "COMPLETED"])
-    pruned_trials = total_trials - completed_trials
-    best_auc = runs_df["metrics.cv_roc_auc"].max()
-    best_run = runs_df.loc[runs_df["metrics.cv_roc_auc"].idxmax()]
-    winning_algo = str(best_run.get("tags.algorithm", "LightGBM")).upper()
+    auc_col = "metrics.cv_roc_auc"
+    scored_runs = runs_df.dropna(subset=[auc_col]) if auc_col in runs_df else pd.DataFrame()
+    if scored_runs.empty:
+        st.info("No tracked trials have a CV ROC-AUC score yet.")
+        return
+
+    statuses = runs_df.get("tags.status", pd.Series(index=runs_df.index, dtype=str))
+    completed_trials = int(statuses.eq("COMPLETED").fillna(False).sum())
+    pruned_trials = int(statuses.eq("PRUNED").fillna(False).sum())
+    best_run = scored_runs.loc[scored_runs[auc_col].idxmax()]
+    best_auc = best_run[auc_col]
+    algorithm_col = "tags.algorithm"
+    winning_algo = best_run.get(algorithm_col)
+    winning_algo = str(winning_algo).upper() if pd.notna(winning_algo) else "Unavailable"
 
     meta = load_metadata()
-    prod_algo = meta.get("algorithm", "RandomForestClassifier")
-    prod_auc = meta.get("cv_auc_mean", 0.8474)
+    prod_algo = meta.get("algorithm") or "Unavailable"
+    prod_auc = meta.get("cv_auc_mean")
+    prod_auc_label = f"{prod_auc:.4f}" if prod_auc is not None else "Unavailable"
+    auc_delta = best_auc - prod_auc if prod_auc is not None else None
 
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
     with m_col1:
         render_metric_card(
             label="Total Tracked Trials",
-            value=f"{total_trials}",
+            value=f"{len(runs_df)}",
             delta=f"{completed_trials} completed",
             delta_variant="positive",
             subtext=f"{pruned_trials} pruned early",
@@ -185,9 +195,9 @@ def render_experiment_hub_page() -> None:
         render_metric_card(
             label="Peak Tuning ROC-AUC",
             value=f"{best_auc:.4f}",
-            delta=f"+{(best_auc - prod_auc):.4f} vs deployed",
-            delta_variant="positive",
-            subtext="Stratified 5-Fold CV",
+            delta=f"{auc_delta:+.4f} vs deployed" if auc_delta is not None else "Production CV unavailable",
+            delta_variant="positive" if auc_delta is not None and auc_delta > 0 else "neutral",
+            subtext="Cross-validation",
         )
     with m_col3:
         render_metric_card(
@@ -201,24 +211,25 @@ def render_experiment_hub_page() -> None:
         render_metric_card(
             label="Active Deployed Model",
             value=prod_algo.replace("Classifier", ""),
-            delta=f"ROC-AUC: {prod_auc:.4f}",
+            delta=f"CV ROC-AUC: {prod_auc_label}",
             delta_variant="neutral",
             subtext="Production Baseline",
         )
 
     st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
     st.info(
-        f"🏛️ **Model Governance Status:** Active production model serving live inference is **`{prod_algo}`** (CV ROC-AUC: `{prod_auc:.4f}`). "
+        f"🏛️ **Model Governance Status:** Active production model serving live inference is **`{prod_algo}`** (CV ROC-AUC: `{prod_auc_label}`). "
         f"The hyperparameter optimization study tested candidate architectures and identified **`{winning_algo}`** as the highest-performing architecture (Peak ROC-AUC: `{best_auc:.4f}`)."
     )
 
     # 3. Interactive Filter Toolbar
     f_col1, f_col2, f_col3 = st.columns([1, 1, 1.2])
     with f_col1:
-        algo_options = ["All"] + sorted(list(runs_df["tags.algorithm"].dropna().unique()))
+        algorithms = runs_df.get(algorithm_col, pd.Series(dtype=str))
+        algo_options = ["All"] + sorted(algorithms.dropna().unique())
         selected_algo = st.selectbox("Filter Algorithm", algo_options, index=0)
     with f_col2:
-        status_options = ["All"] + sorted(list(runs_df["tags.status"].dropna().unique()))
+        status_options = ["All"] + sorted(statuses.dropna().unique())
         selected_status = st.selectbox("Filter Status", status_options, index=0)
     with f_col3:
         param_candidates = [
@@ -242,12 +253,12 @@ def render_experiment_hub_page() -> None:
     with c_col1:
         st.plotly_chart(
             generate_parameter_scatter(filtered_df, param_col=param_col),
-            use_container_width=True,
+            width="stretch",
         )
     with c_col2:
         st.plotly_chart(
             generate_algorithm_comparison_box(runs_df),
-            use_container_width=True,
+            width="stretch",
         )
 
     # 5. Interactive Runs Explorer Table
@@ -283,7 +294,7 @@ def render_experiment_hub_page() -> None:
         for c in clean_table.columns
     ]
 
-    st.dataframe(clean_table, use_container_width=True, height=280)
+    st.dataframe(clean_table, width="stretch", height=280)
 
     # 6. MLOps System & Lineage Governance
     st.markdown("### 🏛️ MLOps Governance & Reproduction Guidance")
