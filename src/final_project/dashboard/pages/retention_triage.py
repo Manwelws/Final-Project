@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from final_project.serving.adapter import encode_raw_profile
 from final_project.explainability import explain_customer_instance, CustomerExplanation
 from final_project.domain.cost import CostMatrix
+from final_project.domain.risk import HIGH_RISK_THRESHOLD, classify_risk
 from final_project.registry import ModelBundle
 from final_project.dashboard.state import ModelArtifactLoadError, load_model_bundle
 from final_project.dashboard.styles import (
@@ -145,16 +146,11 @@ def generate_risk_gauge(probability: float, threshold: float) -> go.Figure:
     """Generate an interactive Plotly Speedometer Gauge with calibrated risk bands."""
     pct_val = round(probability * 100, 1)
     threshold_pct = threshold * 100
-    high_risk_threshold = 0.50
-    high_risk_pct = high_risk_threshold * 100
+    high_risk_pct = HIGH_RISK_THRESHOLD * 100
     low_risk_pct = min(threshold_pct, high_risk_pct)
 
-    if probability >= high_risk_threshold:
-        gauge_bar_color = "#EF4444"  # Crimson
-    elif probability >= threshold:
-        gauge_bar_color = "#F59E0B"  # Amber
-    else:
-        gauge_bar_color = "#10B981"  # Emerald
+    tier_colors = {"High": "#EF4444", "Medium": "#F59E0B", "Low": "#10B981"}
+    gauge_bar_color = tier_colors[classify_risk(probability, threshold)]
 
     steps = [{"range": [0, low_risk_pct], "color": "rgba(16, 185, 129, 0.22)"}]
     if low_risk_pct < high_risk_pct:
@@ -569,6 +565,7 @@ def render_retention_triage_page() -> None:
         st.plotly_chart(
             generate_risk_gauge(prob, threshold=cutoff_applied),
             width="stretch",
+            alt=f"Churn risk {prob:.1%}, decision cutoff {cutoff_applied:.1%}",
         )
 
         # Operational Decision Banner
@@ -618,6 +615,7 @@ def render_retention_triage_page() -> None:
                 explanation.protective_factors,
             ),
             width="stretch",
+            alt="Feature contributions that raise or lower the predicted churn risk",
         )
 
     # 5. Frontline Action Plan & Strategy Recommendations

@@ -254,11 +254,13 @@ def render_experiment_hub_page() -> None:
         st.plotly_chart(
             generate_parameter_scatter(filtered_df, param_col=param_col),
             width="stretch",
+            alt="Trial ROC-AUC by the selected hyperparameter",
         )
     with c_col2:
         st.plotly_chart(
             generate_algorithm_comparison_box(runs_df),
             width="stretch",
+            alt="Distribution of trial ROC-AUC by candidate algorithm",
         )
 
     # 5. Interactive Runs Explorer Table
@@ -294,7 +296,7 @@ def render_experiment_hub_page() -> None:
         for c in clean_table.columns
     ]
 
-    st.dataframe(clean_table, width="stretch", height=280)
+    st.dataframe(clean_table, width="stretch", height=280, alt="Hyperparameter trial status, parameters and scores")
 
     # 6. MLOps System & Lineage Governance
     st.markdown("### 🏛️ MLOps Governance & Reproduction Guidance")

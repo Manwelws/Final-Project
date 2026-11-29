@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import lzma
+import math
 from pathlib import Path
 from pickle import UnpicklingError
 from typing import Any
@@ -20,7 +21,7 @@ from mlflow.exceptions import MlflowException
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
-from final_project.data import load_features_and_target
+from final_project.data import get_stratified_split, load_features_and_target
 from final_project.evaluation import compute_metrics_at_threshold
 from final_project.registry import ModelBundle
 from final_project.domain.cost import CostMatrix
@@ -36,6 +37,18 @@ def load_clean_dataset(data_dir: str = "data/processed") -> tuple[pd.DataFrame, 
     full_df = pd.read_csv(full_path) if full_path.exists() else None
     return X, y, full_df
 
+
+def split_model_holdout(
+    X: pd.DataFrame,
+    y: pd.Series,
+    *,
+    test_samples: int | None = None,
+    random_state: int = 42,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Reproduce the training holdout from its recorded sample count and seed."""
+    if test_samples in (None, 0):
+        return get_stratified_split(X, y, random_state=random_state)
+    return get_stratified_split(X, y, test_size=test_samples, random_state=random_state)
 
 
 class ModelArtifactLoadError(ValueError):
@@ -56,7 +69,7 @@ def load_model_bundle(model_dir: str = "models") -> ModelBundle:
 
 @st.cache_data(show_spinner=False)
 def load_metadata(model_dir: str = "models") -> dict[str, Any]:
-    """Load models/metadata.json."""
+    """Load and normalize optional dashboard metadata from models/metadata.json."""
     meta_path = Path(model_dir) / "metadata.json"
     if not meta_path.exists():
         return {}
@@ -68,6 +81,23 @@ def load_metadata(model_dir: str = "models") -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         logger.warning("Failed reading model metadata from %s: %s", meta_path, exc)
         return {}
+    for key in ("optimal_threshold", "holdout_roc_auc", "cv_auc_mean", "cv_auc_std"):
+        if key not in metadata:
+            continue
+        value = metadata[key]
+        try:
+            number = float(value) if type(value) in (int, float, str) else math.nan
+        except (ValueError, OverflowError):
+            number = math.nan
+        metadata[key] = number if math.isfinite(number) else None
+
+    features = metadata.get("features", [])
+    if not isinstance(features, list) or any(
+        not isinstance(name, str) or not name.strip() for name in features
+    ):
+        metadata["features"] = None
+    if not isinstance(metadata.get("algorithm", ""), str):
+        metadata.pop("algorithm")
     return metadata
 
 

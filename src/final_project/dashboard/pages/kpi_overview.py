@@ -10,11 +10,11 @@ import streamlit as st
 
 logger = logging.getLogger(__name__)
 
-from final_project.data import get_stratified_split
 from final_project.domain.cost import CostMatrix
 from final_project.dashboard.state import (
     load_clean_dataset,
     load_model_bundle,
+    split_model_holdout,
     compute_holdout_financial_impact,
 )
 from final_project.dashboard.styles import (
@@ -103,8 +103,10 @@ def _segment_churn_rates(df: pd.DataFrame) -> dict[str, tuple[float, str]]:
 
 def generate_churn_drivers_chart(df: pd.DataFrame) -> go.Figure:
     """Generate comparative horizontal bar chart showing churn rates across key segments."""
-    drivers = _segment_churn_rates(df)
+    return _chart_segment_churn_rates(_segment_churn_rates(df))
 
+
+def _chart_segment_churn_rates(drivers: dict[str, tuple[float, str]]) -> go.Figure:
     if not drivers:
         return style_plotly_figure(go.Figure())
 
@@ -161,7 +163,9 @@ def render_kpi_overview_page() -> None:
         return
 
     # Split for holdout evaluation
-    _, X_test, _, y_test = get_stratified_split(X, y, random_state=bundle.metadata.random_state)
+    _, X_test, _, y_test = split_model_holdout(
+        X, y, test_samples=bundle.metadata.test_samples, random_state=bundle.metadata.random_state,
+    )
 
     # 2. Financial Economics Configuration Controls
     default_costs = CostMatrix()
@@ -306,7 +310,7 @@ def render_kpi_overview_page() -> None:
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         )
         style_plotly_figure(fig_loss)
-        st.plotly_chart(fig_loss, width="stretch")
+        st.plotly_chart(fig_loss, width="stretch", alt="Missed churn and retention incentive costs by decision cutoff")
 
     with chart_col2:
         st.markdown("#### 📊 Customer Portfolio Breakdown")
@@ -343,7 +347,7 @@ def render_kpi_overview_page() -> None:
             ],
         )
         style_plotly_figure(fig_pie)
-        st.plotly_chart(fig_pie, width="stretch")
+        st.plotly_chart(fig_pie, width="stretch", alt="Share of customers retained and churned")
 
     # 6. Detailed Comparison Table
     st.markdown("#### 📋 Strategy Benchmark Details")
@@ -371,7 +375,7 @@ def render_kpi_overview_page() -> None:
             },
         ]
     )
-    st.dataframe(comp_df, hide_index=True, width="stretch")
+    st.dataframe(comp_df, hide_index=True, width="stretch", alt="Holdout results for the default and selected decision cutoffs")
 
     st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 2rem 0;'>", unsafe_allow_html=True)
 
@@ -382,15 +386,18 @@ def render_kpi_overview_page() -> None:
     driver_col1, driver_col2 = st.columns([1.3, 1])
 
     cohort = full_df if full_df is not None else X.assign(**{"Churn Value": y})
-    fig_drivers = generate_churn_drivers_chart(cohort)
+    segment_rates = _segment_churn_rates(cohort)
     with driver_col1:
-        if fig_drivers.data:
-            st.plotly_chart(fig_drivers, width="stretch")
+        if segment_rates:
+            st.plotly_chart(
+                _chart_segment_churn_rates(segment_rates),
+                width="stretch",
+                alt="Observed churn rates by customer segment",
+            )
         else:
             st.info("Observed churn rates are unavailable for these customer segments.")
 
     with driver_col2:
-        segment_rates = _segment_churn_rates(cohort)
         if segment_rates:
             st.markdown("##### Observed churn by segment")
             for left, right in (
@@ -561,6 +568,7 @@ def render_kpi_overview_page() -> None:
             hide_index=True,
             width="stretch",
             height=260,
+            alt="Customer records in the filtered cohort",
         )
 
         csv_bytes = filtered_cohort[available_cols].to_csv(index=False).encode("utf-8")

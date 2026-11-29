@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 import logging
 from pathlib import Path
 import sys
@@ -40,10 +41,11 @@ def check_fastapi_health(url: str = "http://localhost:8000/health") -> bool:
 def render_sidebar_status() -> None:
     """Render persistent sidebar brand header, system metadata, and status indicators."""
     meta = load_metadata()
-    model_algo = meta.get("algorithm", "Unloaded")
+    model_algo = escape(meta.get("algorithm") or "Unloaded")
     optimal_cutoff = meta.get("optimal_threshold")
     cutoff_label = f"{optimal_cutoff:.2f}" if optimal_cutoff is not None else "Unavailable"
-    feature_count = len(meta.get("features") or [])
+    features = meta.get("features", [])
+    feature_count = len(features) if features is not None else None
     holdout_auc = meta.get("holdout_roc_auc")
     perf_label = f"{holdout_auc:.4f} ROC-AUC" if holdout_auc is not None else "Unavailable"
     account_label = "Unavailable"
@@ -53,7 +55,8 @@ def render_sidebar_status() -> None:
         logger.warning("Unable to read the customer dataset for the sidebar: %s", exc)
     else:
         account_label = f"{len(X):,} accounts"
-        feature_count = feature_count or X.shape[1]
+        if feature_count == 0:
+            feature_count = X.shape[1]
     features_label = f"{feature_count} numeric" if feature_count else "Unavailable"
     label_lag = SimulationConfig().label_delay_weeks
     lag_unit = "week" if label_lag == 1 else "weeks"

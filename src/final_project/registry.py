@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 import joblib
 
+from final_project.domain.risk import classify_risk
+
 logger = logging.getLogger(__name__)
 
 
@@ -194,7 +196,7 @@ class ModelBundle:
         """Predict churn risk using optimal decision threshold and assign operational risk tiers.
 
         Risk Tiers:
-            * Low: probability < optimal_threshold (or < 0.20 if threshold is higher)
+            * Low: probability < min(optimal_threshold, 0.50)
             * Medium: optimal_threshold <= probability < 0.50
             * High: probability >= 0.50
         """
@@ -215,19 +217,10 @@ class ModelBundle:
         )
         preds = (probs >= threshold).astype(int)
 
-        tiers = []
-        for p in probs:
-            if p >= 0.50:
-                tiers.append("High")
-            elif p >= threshold:
-                tiers.append("Medium")
-            else:
-                tiers.append("Low")
-
         return RiskPrediction(
             probabilities=probs,
             predictions=preds,
-            risk_tiers=tiers,
+            risk_tiers=[classify_risk(p, threshold) for p in probs],
             threshold_applied=threshold,
         )
 

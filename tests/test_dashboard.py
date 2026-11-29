@@ -63,6 +63,40 @@ def test_load_model_bundle_and_metadata(synthetic_model_bundle_dir) -> None:
     assert meta.get("feature_count") == 27
 
 
+@pytest.mark.parametrize(
+    "metadata, expected_cutoff, expected_auc, expected_features",
+    [
+        ({"optimal_threshold": "0.12", "holdout_roc_auc": "0.85", "features": ["Tenure Months"]},
+         "0.12", "0.8500 ROC-AUC", "1 numeric"),
+        ({"optimal_threshold": "broken", "holdout_roc_auc": [0.85], "features": "Tenure Months"},
+         "Unavailable", "Unavailable", "Unavailable"),
+    ],
+)
+def test_sidebar_status_handles_optional_metadata(
+    tmp_path, monkeypatch, synthetic_data_paths, metadata, expected_cutoff, expected_auc, expected_features
+) -> None:
+    import json
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.chdir(tmp_path)
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "metadata.json").write_text(json.dumps(metadata))
+    load_metadata.clear()
+    load_clean_dataset.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.app import render_sidebar_status\nrender_sidebar_status()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    status = "\n".join(block.value for block in app.sidebar.markdown)
+    assert f">{expected_cutoff}</code>" in status
+    assert f">{expected_auc}</code>" in status
+    assert f">{expected_features}</code>" in status
+    assert "100 accounts" in status
+
+
 def test_calculate_confusion_at_cutoff() -> None:
     """Verify confusion matrix and cost computation at specific cutoff."""
     y_true = np.array([1, 1, 0, 0, 1])
@@ -161,6 +195,45 @@ def test_model_diagnostics_reports_a_corrupt_artifact_as_unavailable(
 
     assert not app.exception
     assert any("model artifact or cleaned dataset" in message.value.lower() for message in app.info)
+
+
+def test_dashboard_reuses_the_trained_holdout_membership(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    import json
+
+    from streamlit.testing.v1 import AppTest
+    from final_project.data import load_and_split_data
+    from final_project.registry import ModelBundle
+
+    monkeypatch.chdir(tmp_path)
+    features_path, target_path, _ = synthetic_data_paths
+    trained_split = load_and_split_data(features_path, target_path, test_size=0.10, random_state=17)
+    meta_path = synthetic_model_bundle_dir / "metadata.json"
+    metadata = json.loads(meta_path.read_text())
+    metadata.update(test_samples=len(trained_split.X_test), random_state=17)
+    meta_path.write_text(json.dumps(metadata))
+    load_model_bundle.clear()
+
+    evaluated_rows = []
+    predict_proba = ModelBundle.predict_proba
+
+    def record_holdout(bundle, rows):
+        evaluated_rows.append(rows.index.tolist())
+        return predict_proba(bundle, rows)
+
+    monkeypatch.setattr(ModelBundle, "predict_proba", record_holdout)
+    for module, render in (
+        ("kpi_overview", "render_kpi_overview_page"),
+        ("model_diagnostics", "render_model_diagnostics_page"),
+    ):
+        app = AppTest.from_string(
+            f"from final_project.dashboard.pages.{module} import {render}\n{render}()"
+        ).run(timeout=10)
+        assert not app.exception
+
+    expected_rows = trained_split.X_test.index.tolist()
+    assert evaluated_rows == [expected_rows, expected_rows]
 
 
 def test_candidate_benchmarks_table_uses_the_loaded_dataset(tmp_path) -> None:

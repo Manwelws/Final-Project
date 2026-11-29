@@ -18,7 +18,6 @@ from sklearn.metrics import (
     roc_curve,
 )
 
-from final_project.data import get_stratified_split
 from final_project.domain.cost import CostMatrix
 from final_project.models import BENCHMARK_ALL_ALGORITHMS, benchmark_candidates
 from final_project.evaluation import compute_metrics_at_threshold
@@ -26,6 +25,7 @@ from final_project.dashboard.state import (
     load_clean_dataset,
     load_model_bundle,
     load_metadata,
+    split_model_holdout,
 )
 from final_project.dashboard.styles import (
     apply_custom_styles,
@@ -38,9 +38,11 @@ from final_project.dashboard.styles import (
 
 @st.cache_data(show_spinner=False, max_entries=8)
 def _run_candidate_benchmarks(
-    X: pd.DataFrame, y: pd.Series, random_state: int, extended: bool
+    X: pd.DataFrame, y: pd.Series, random_state: int, test_samples: int | None, extended: bool
 ) -> pd.DataFrame:
-    X_train, _, y_train, _ = get_stratified_split(X, y, random_state=random_state)
+    X_train, _, y_train, _ = split_model_holdout(
+        X, y, test_samples=test_samples, random_state=random_state,
+    )
     results = benchmark_candidates(
         X_train,
         y_train,
@@ -62,19 +64,19 @@ def _run_candidate_benchmarks(
 
 
 def get_candidate_benchmarks(
-    data_dir: str = "data/processed", *, random_state: int = 42
+    data_dir: str = "data/processed", *, random_state: int = 42, test_samples: int | None = None
 ) -> pd.DataFrame:
     """Return 5-fold cross-validation comparisons for the core tree models."""
     X, y, _ = load_clean_dataset(data_dir)
-    return _run_candidate_benchmarks(X, y, random_state, extended=False)
+    return _run_candidate_benchmarks(X, y, random_state, test_samples, extended=False)
 
 
 def get_extended_model_benchmarks(
-    data_dir: str = "data/processed", *, random_state: int = 42
+    data_dir: str = "data/processed", *, random_state: int = 42, test_samples: int | None = None
 ) -> pd.DataFrame:
     """Return 5-fold cross-validation comparisons for all supported candidates."""
     X, y, _ = load_clean_dataset(data_dir)
-    return _run_candidate_benchmarks(X, y, random_state, extended=True)
+    return _run_candidate_benchmarks(X, y, random_state, test_samples, extended=True)
 
 
 def generate_roc_curve(y_true: np.ndarray, y_prob: np.ndarray) -> go.Figure:
@@ -357,7 +359,8 @@ def render_model_diagnostics_page() -> None:
         return
 
     random_state = bundle.metadata.random_state
-    _, X_test, _, y_test = get_stratified_split(X, y, random_state=random_state)
+    test_samples = bundle.metadata.test_samples
+    _, X_test, _, y_test = split_model_holdout(X, y, test_samples=test_samples, random_state=random_state)
     y_prob = bundle.predict_proba(X_test)
     y_true = np.asarray(y_test)
     optimal_cutoff = float(bundle.metadata.optimal_threshold)
@@ -438,10 +441,11 @@ def render_model_diagnostics_page() -> None:
             )
             with st.spinner("Running candidate cross-validation…"):
                 try:
-                    if bench_view == "All supported candidates":
-                        bench_df = get_extended_model_benchmarks(random_state=random_state)
-                    else:
-                        bench_df = get_candidate_benchmarks(random_state=random_state)
+                    benchmark = (
+                        get_extended_model_benchmarks if bench_view == "All supported candidates"
+                        else get_candidate_benchmarks
+                    )
+                    bench_df = benchmark(random_state=random_state, test_samples=test_samples)
                 except (OSError, ImportError, ValueError) as exc:
                     logger.warning("Candidate benchmark unavailable: %s", exc, exc_info=True)
                     st.info("Candidate benchmark results are unavailable for the current dataset.")
@@ -450,7 +454,12 @@ def render_model_diagnostics_page() -> None:
                         f"5-fold stratified cross-validation on the training partition across "
                         f"{bench_df['Model'].nunique()} architectures."
                     )
-                    st.dataframe(bench_df, hide_index=True, width="stretch")
+                    st.dataframe(
+                        bench_df,
+                        hide_index=True,
+                        width="stretch",
+                        alt="Cross-validation scores by candidate and class weighting",
+                    )
 
     st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
@@ -463,10 +472,10 @@ def render_model_diagnostics_page() -> None:
         col_roc, col_pr = st.columns(2)
         with col_roc:
             fig_roc = generate_roc_curve(y_true, y_prob)
-            st.plotly_chart(fig_roc, width="stretch")
+            st.plotly_chart(fig_roc, width="stretch", alt="Holdout true positive rate versus false positive rate")
         with col_pr:
             fig_pr = generate_pr_curve(y_true, y_prob, optimal_cutoff=optimal_cutoff)
-            st.plotly_chart(fig_pr, width="stretch")
+            st.plotly_chart(fig_pr, width="stretch", alt="Holdout precision versus recall")
 
     with tab2:
         col_cost, col_cm = st.columns(2)
@@ -478,7 +487,7 @@ def render_model_diagnostics_page() -> None:
                 cost_fp=cost_matrix.cost_fp,
                 optimal_cutoff=optimal_cutoff,
             )
-            st.plotly_chart(fig_cost, width="stretch")
+            st.plotly_chart(fig_cost, width="stretch", alt="Holdout cost by decision cutoff")
         with col_cm:
             normalize_toggle = st.toggle("Show Confusion Matrix in Percentages", value=False)
             fig_cm = generate_confusion_matrix_heatmap(
@@ -488,13 +497,13 @@ def render_model_diagnostics_page() -> None:
                 fn=m_opt.fn,
                 normalize=normalize_toggle,
             )
-            st.plotly_chart(fig_cm, width="stretch")
+            st.plotly_chart(fig_cm, width="stretch", alt="Observed versus predicted churn at the optimal cutoff")
 
     with tab3:
         col_calib, col_info = st.columns([3, 2])
         with col_calib:
             fig_calib = generate_calibration_curve(y_true, y_prob, n_bins=10)
-            st.plotly_chart(fig_calib, width="stretch")
+            st.plotly_chart(fig_calib, width="stretch", alt="Predicted churn probability versus observed churn rate")
         with col_info:
             st.markdown("##### 📌 Calibration Insights")
             st.markdown(

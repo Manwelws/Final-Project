@@ -308,7 +308,7 @@ def render_drift_monitor_page() -> None:
     st.markdown("#### 📈 Dual Monitoring Timeline (ADR 0001)")
     st.caption("Visualizing live rolling AUC performance decay alongside unsupervised Population Stability Index (PSI).")
     fig_timeline = generate_drift_timeline_chart(drift_df)
-    st.plotly_chart(fig_timeline, width="stretch")
+    st.plotly_chart(fig_timeline, width="stretch", alt="Weekly live ROC-AUC and Population Stability Index")
 
     st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
@@ -320,7 +320,7 @@ def render_drift_monitor_page() -> None:
         st.caption("Green (< 0.10) = Stable; Amber (0.10–0.25) = Moderate Shift; Red (>= 0.25) = Significant Covariate Drift.")
         if not psi_matrix.empty:
             fig_heatmap = generate_psi_heatmap(psi_matrix)
-            st.plotly_chart(fig_heatmap, width="stretch")
+            st.plotly_chart(fig_heatmap, width="stretch", alt="Population Stability Index by feature and week")
         else:
             st.info("Feature-level weekly data not available for heatmap.")
 
@@ -329,7 +329,7 @@ def render_drift_monitor_page() -> None:
         with col_decay:
             decay_rate_slider = st.slider("Exponential Decay Factor (rate)", 0.50, 0.99, 0.85, 0.05)
             fig_decay = generate_sample_decay_curve(decay_rate=decay_rate_slider)
-            st.plotly_chart(fig_decay, width="stretch")
+            st.plotly_chart(fig_decay, width="stretch", alt="Retraining sample weight by age in weeks")
         with col_text:
             st.markdown("##### 🧠 ADR 0001 Decision Context")
             st.markdown(
@@ -369,7 +369,7 @@ def render_drift_monitor_page() -> None:
             "Retrained?",
             "Decision Trigger Reason",
         ]
-        st.dataframe(display_df, hide_index=True, width="stretch")
+        st.dataframe(display_df, hide_index=True, width="stretch", alt="Retraining events and their triggers by week")
 
 
 if __name__ == "__main__":
