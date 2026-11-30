@@ -15,7 +15,6 @@ from final_project.dashboard.styles import (
     render_hero,
     render_metric_card,
     style_plotly_figure,
-    COLORS,
 )
 
 

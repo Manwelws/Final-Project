@@ -8,7 +8,6 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-logger = logging.getLogger(__name__)
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import (
     average_precision_score,
@@ -34,6 +33,8 @@ from final_project.dashboard.styles import (
     style_plotly_figure,
     COLORS,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @st.cache_data(show_spinner=False, max_entries=8)

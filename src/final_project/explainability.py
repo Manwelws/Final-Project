@@ -13,9 +13,9 @@ import pandas as pd
 import shap
 from sklearn.model_selection import train_test_split
 
-logger = logging.getLogger(__name__)
-
 from final_project.data import load_features_and_target
+
+logger = logging.getLogger(__name__)
 
 KNOWN_PARENTS = [
     "Contract",

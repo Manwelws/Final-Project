@@ -8,10 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-logger = logging.getLogger(__name__)
-
 from final_project.serving.adapter import encode_raw_profile
-from final_project.explainability import explain_customer_instance, CustomerExplanation
+from final_project.explainability import explain_customer_instance
 from final_project.domain.cost import CostMatrix
 from final_project.domain.risk import HIGH_RISK_THRESHOLD, classify_risk
 from final_project.registry import ModelBundle
@@ -20,8 +18,9 @@ from final_project.dashboard.styles import (
     apply_custom_styles,
     render_hero,
     style_plotly_figure,
-    COLORS,
 )
+
+logger = logging.getLogger(__name__)
 
 # Representative Customer Archetype Presets
 CUSTOMER_PRESETS: dict[str, dict[str, Any]] = {

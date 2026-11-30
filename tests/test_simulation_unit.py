@@ -1,4 +1,3 @@
-import pytest
 import numpy as np
 import pandas as pd
 from final_project.simulation import (
@@ -6,7 +5,6 @@ from final_project.simulation import (
     DualDriftMonitor,
     StreamingBatchEngine,
     SimulationRunner,
-    run_simulation,
 )
 
 

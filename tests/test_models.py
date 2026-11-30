@@ -1,6 +1,4 @@
-import pytest
 import pandas as pd
-import numpy as np
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
 from final_project.models import train_baseline_model, TrainingResult

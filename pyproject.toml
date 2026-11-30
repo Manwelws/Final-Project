@@ -38,4 +38,16 @@ dev = [
     "ipykernel>=7.4.0",
     "jupyterlab>=4.6.4",
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+# This notebook's code cells omit fields required by the Jupyter schema.
+extend-exclude = ["notebooks/cleaning_for_retraining.ipynb"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# The Streamlit entrypoint sets up sys.path before importing the app package.
+"src/final_project/dashboard/app.py" = ["E402"]

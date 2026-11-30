@@ -1,9 +1,6 @@
-import pytest
 import pandas as pd
-from pathlib import Path
 from sklearn.datasets import make_classification
 import mlflow
-import optuna
 
 from final_project.tuning import run_tuning_study, TuningResult
 

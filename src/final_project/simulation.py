@@ -1,6 +1,6 @@
 """Retraining simulation engine modeling streaming data, drift, and retraining."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 import json
@@ -11,8 +11,6 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.metrics import roc_auc_score
 
-logger = logging.getLogger(__name__)
-
 from final_project.drift import (
     compute_dataset_psi,
     compute_exponential_sample_weights,
@@ -20,6 +18,7 @@ from final_project.drift import (
 from final_project.domain.policies import DriftPolicy, RetrainingPolicy
 from final_project.data import load_features_and_target
 
+logger = logging.getLogger(__name__)
 
 
 @dataclass

@@ -1,4 +1,3 @@
-import pytest
 from final_project.cli import main
 
 

@@ -1,9 +1,6 @@
 import json
-import pytest
-from pathlib import Path
 import pandas as pd
 from sklearn.datasets import make_classification
-import joblib
 
 from final_project.pipeline import run_training, PipelineRunSummary
 

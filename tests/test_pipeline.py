@@ -1,6 +1,5 @@
 import json
 import pytest
-from pathlib import Path
 import joblib
 from final_project.pipeline import run_training, PipelineRunSummary
 from final_project.registry import ModelBundle, ModelMetadata, compute_sha256

@@ -8,8 +8,6 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-logger = logging.getLogger(__name__)
-
 from final_project.domain.cost import CostMatrix
 from final_project.dashboard.state import (
     load_clean_dataset,
@@ -22,8 +20,9 @@ from final_project.dashboard.styles import (
     render_hero,
     render_metric_card,
     style_plotly_figure,
-    COLORS,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def build_human_readable_cohort_df(df: pd.DataFrame) -> pd.DataFrame:

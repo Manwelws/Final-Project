@@ -1,6 +1,5 @@
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 import numpy as np
 import pandas as pd
@@ -298,7 +297,6 @@ def run_tuning_study(
 
     best_trial = study.best_trial
     best_algorithm = best_trial.params["algorithm"]
-    best_balanced = best_trial.params.get("balanced", False)
 
     # Reconstruct winning model and fit on complete training dataset
     _, _, best_clean_params, best_estimator = _build_model_from_trial(

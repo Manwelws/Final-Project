@@ -2,11 +2,10 @@ import ast
 import logging
 from pathlib import Path
 import matplotlib.pyplot as plt
-import pytest
 from fastapi.testclient import TestClient
 
-from final_project.registry import ModelMetadata, ModelBundle
-from final_project.serving.api import app, lifespan
+from final_project.registry import ModelBundle
+from final_project.serving.api import app
 
 
 def test_zero_bare_print_in_src():
@@ -64,7 +63,6 @@ def test_startup_load_failure_logs_error(tmp_path, caplog, monkeypatch):
 
 def test_reporting_figures_are_properly_closed(tmp_path):
     """Reporting plot generation leaves zero open matplotlib figures."""
-    from final_project.reporting import render_evaluation_plots
     from final_project.evaluation import EvaluationReport
 
     # Close any existing figures before test

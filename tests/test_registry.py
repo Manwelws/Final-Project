@@ -1,7 +1,6 @@
 import pytest
 import numpy as np
 import pandas as pd
-from pathlib import Path
 from sklearn.ensemble import RandomForestClassifier
 
 from final_project.registry import ModelMetadata, ModelBundle, RiskPrediction

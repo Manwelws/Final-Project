@@ -13,8 +13,6 @@ from sklearn.metrics import (
 )
 import joblib
 
-logger = logging.getLogger(__name__)
-
 from final_project.data import DataSplit, load_and_split_data
 from final_project.domain.cost import CostMatrix
 from final_project.registry import ModelMetadata
@@ -23,6 +21,8 @@ from final_project.reporting import (
     render_evaluation_plots,
     generate_evaluation_report,
 )
+
+logger = logging.getLogger(__name__)
 
 # Backward compatibility aliases for internal/external references
 _generate_plots = render_evaluation_plots

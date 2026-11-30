@@ -1,4 +1,3 @@
-import pytest
 import pandas as pd
 from sklearn.datasets import make_classification
 from final_project.models import benchmark_candidates
