@@ -21,7 +21,7 @@ A change in the true relationship between features and the target (e.g. high-cha
 _Avoid_: Model decay (describes the symptom, not the cause)
 
 **Population Stability Index (PSI)**:
-Statistical metric measuring shift in feature distributions between a reference baseline and incoming weekly batches. Values < 0.1 indicate stability; 0.1–0.25 moderate shift; > 0.25 significant shift.
+Statistical metric measuring shift in feature distributions between a reference baseline and incoming weekly batches. Values `< 0.10` indicate stability; `0.10 <= PSI < 0.25` moderate shift; `PSI >= 0.25` significant shift.
 _Avoid_: KS drift score, shift index
 
 **Label Lag**:
@@ -39,7 +39,7 @@ The rolling out-of-sample ROC-AUC computed across the most recent 2 weeks of rel
 _Avoid_: In-sample AUC, offline AUC, reference AUC
 
 **Performance Decay Trigger**:
-The supervised decision rule that initiates model retraining when recent rolling Live AUC drops by more than a configured delta ($\ge 0.05$) below the champion model's historical peak Live AUC.
+The supervised decision rule that initiates model retraining when recent rolling Live AUC drops strictly below the champion model's historical peak Live AUC minus the configured tolerance (`recent_auc < best_recent_auc - auc_drop_threshold`, i.e., a drop `> 0.05` at the default threshold).
 _Avoid_: Static schedule retraining, retrain on unsupervised PSI alone
 
 **Exponential Sample Decay**:
@@ -47,15 +47,15 @@ The retraining data weighting scheme that includes historical data but downweigh
 _Avoid_: Expanding window (dilutes drift adaptation), sliding window (drastically reduces sample size)
 
 **Cost-Optimal Cutoff (Decision Threshold)**:
-The calibrated classification threshold $\tau$ (empirically derived as `0.12` under $C_{\text{FN}}=\$200$ and $C_{\text{FP}}=\$20$) that minimizes expected financial loss on the holdout portfolio. Any customer with predicted churn probability $\ge \tau$ is triaged for retention intervention.
+The calibrated classification threshold $\tau$ stored in `models/metadata.json` (`optimal_threshold`), derived on the validation split under $C_{\text{FN}}=\$200$ and $C_{\text{FP}}=\$20$ to minimize expected financial loss on the holdout portfolio. Any customer with predicted churn probability $\ge \tau$ is triaged for retention intervention.
 _Avoid_: Arbitrary 0.5 default, untuned threshold, symmetric F1 cutoff
 
 **Reference Data**:
-A static pre-drift holdout slice of customer data used solely to benchmark the never-retrain baseline across all weeks. It is strictly isolated from retraining to measure long-term baseline drift.
+A static pre-drift holdout slice (`data/reference/X_reference.csv`, `y_reference.csv`, 15% of the cleaned population) strictly isolated from retraining. Used as the baseline distribution for weekly unsupervised PSI checks and as a static evaluation set to benchmark both the never-retrain baseline and retrained models across weeks.
 _Avoid_: Baseline data, test set (ambiguous), training holdout
 
 **Imbalance Strategy**:
-The technique used to handle class imbalance in training data. Restricted to algorithmic class weighting (`class_weight='balanced'`, `scale_pos_weight`) to preserve binary one-hot integrity and probability calibration.
+The technique used to handle class imbalance in training data. Restricted to algorithmic class weighting (`class_weight='balanced'` for Random Forest, LightGBM, Logistic Regression, Bagged Logistic, and Voting/Stacking ensemble base estimators; `scale_pos_weight` for XGBoost) to preserve binary one-hot integrity and probability calibration. Unweighted-only models in `src/final_project/models.py` (`knn`, and `mlp` via sklearn `MLPClassifier` which lacks `class_weight`) do not apply class weighting.
 _Avoid_: SMOTE (interpolates invalid fractional categories on one-hot features)
 
 **Trial**:
@@ -63,5 +63,5 @@ A single Optuna hyperparameter evaluation: one set of hyperparameters, trained a
 _Avoid_: Run, iteration, experiment (overloaded with MLflow)
 
 **Experiment**:
-An MLflow experiment grouping related training runs (e.g. "churn-tree-tuning").
+An MLflow experiment grouping related training runs (e.g. `churn_retraining_optimization`).
 _Avoid_: Trial (that's an Optuna concept), study (that's also Optuna)
