@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 logger = logging.getLogger(__name__)
 
-from final_project.serving.schemas import CustomerProfileRaw
 from final_project.serving.adapter import encode_raw_profile
 from final_project.explainability import explain_customer_instance, CustomerExplanation
+from final_project.domain.cost import CostMatrix
+from final_project.domain.risk import HIGH_RISK_THRESHOLD, classify_risk
 from final_project.registry import ModelBundle
-from final_project.dashboard.state import load_model_bundle, load_metadata
+from final_project.dashboard.state import ModelArtifactLoadError, load_model_bundle
 from final_project.dashboard.styles import (
     apply_custom_styles,
     render_hero,
@@ -113,19 +113,22 @@ def score_customer_profile(
     if use_api:
         try:
             import httpx
-
-            resp = httpx.post(f"{api_url}/predict", json=profile_dict, timeout=2.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                return (
-                    float(data["churn_probability"]),
-                    int(data["churn_prediction"]),
-                    str(data["risk_tier"]),
-                    float(data["threshold_applied"]),
-                    df,
-                )
-        except Exception as exc:
-            logger.debug("API predict call failed, falling back to local ModelBundle: %s", exc)
+        except ImportError as exc:
+            logger.debug("HTTP client unavailable, falling back to local ModelBundle: %s", exc)
+        else:
+            try:
+                resp = httpx.post(f"{api_url}/predict", json=profile_dict, timeout=2.0)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return (
+                        float(data["churn_probability"]),
+                        int(data["churn_prediction"]),
+                        str(data["risk_tier"]),
+                        float(data["threshold_applied"]),
+                        df,
+                    )
+            except (httpx.RequestError, KeyError, TypeError, ValueError) as exc:
+                logger.debug("API predict call failed, falling back to local ModelBundle: %s", exc)
 
     if bundle is None:
         bundle = load_model_bundle()
@@ -139,17 +142,20 @@ def score_customer_profile(
     return churn_prob, churn_pred, risk_tier, cutoff, df
 
 
-def generate_risk_gauge(probability: float, threshold: float = 0.12) -> go.Figure:
+def generate_risk_gauge(probability: float, threshold: float) -> go.Figure:
     """Generate an interactive Plotly Speedometer Gauge with calibrated risk bands."""
     pct_val = round(probability * 100, 1)
-    threshold_pct = round(threshold * 100, 1)
+    threshold_pct = threshold * 100
+    high_risk_pct = HIGH_RISK_THRESHOLD * 100
+    low_risk_pct = min(threshold_pct, high_risk_pct)
 
-    if probability < threshold:
-        gauge_bar_color = "#10B981"  # Emerald
-    elif probability < 0.30:
-        gauge_bar_color = "#F59E0B"  # Amber
-    else:
-        gauge_bar_color = "#EF4444"  # Crimson
+    tier_colors = {"High": "#EF4444", "Medium": "#F59E0B", "Low": "#10B981"}
+    gauge_bar_color = tier_colors[classify_risk(probability, threshold)]
+
+    steps = [{"range": [0, low_risk_pct], "color": "rgba(16, 185, 129, 0.22)"}]
+    if low_risk_pct < high_risk_pct:
+        steps.append({"range": [low_risk_pct, high_risk_pct], "color": "rgba(245, 158, 11, 0.22)"})
+    steps.append({"range": [high_risk_pct, 100], "color": "rgba(239, 68, 68, 0.22)"})
 
     fig = go.Figure(
         go.Indicator(
@@ -163,11 +169,7 @@ def generate_risk_gauge(probability: float, threshold: float = 0.12) -> go.Figur
                 "bgcolor": "rgba(31, 41, 55, 0.5)",
                 "borderwidth": 1,
                 "bordercolor": "rgba(255, 255, 255, 0.1)",
-                "steps": [
-                    {"range": [0, threshold_pct], "color": "rgba(16, 185, 129, 0.22)"},
-                    {"range": [threshold_pct, 30], "color": "rgba(245, 158, 11, 0.22)"},
-                    {"range": [30, 100], "color": "rgba(239, 68, 68, 0.22)"},
-                ],
+                "steps": steps,
                 "threshold": {
                     "line": {"color": "#60A5FA", "width": 4},
                     "thickness": 0.85,
@@ -349,11 +351,10 @@ def render_retention_triage_page() -> None:
         badge="Frontline Operations",
     )
 
-    # Load production model bundle and metadata
+    # Load the production model bundle
     try:
         bundle = load_model_bundle()
-        meta = load_metadata()
-    except Exception as exc:
+    except ModelArtifactLoadError as exc:
         logger.error("Failed to load production ModelBundle: %s", exc, exc_info=True)
         st.info("ℹ️ No production model artifact found in `models/`. Run `churn train` to serialize a production bundle before triaging customers.")
         return
@@ -362,7 +363,7 @@ def render_retention_triage_page() -> None:
         st.info("ℹ️ Production model bundle is not loaded. Run `churn train` to serialize an artifact.")
         return
 
-    optimal_cutoff = float(meta.get("optimal_threshold", getattr(bundle.metadata, "optimal_threshold", 0.50)))
+    cost_matrix = CostMatrix()
 
     # Initialize session state for form inputs
     if "triage_profile" not in st.session_state:
@@ -373,17 +374,17 @@ def render_retention_triage_page() -> None:
     p_col1, p_col2, p_col3, p_col4 = st.columns([1, 1, 1, 0.7])
 
     with p_col1:
-        if st.button("🚨 High Risk New Customer", use_container_width=True):
+        if st.button("🚨 High Risk New Customer", width="stretch"):
             st.session_state["triage_profile"] = get_preset_profile("High Risk New Customer")
             st.rerun()
 
     with p_col2:
-        if st.button("🛡️ Loyal Long-Term Customer", use_container_width=True):
+        if st.button("🛡️ Loyal Long-Term Customer", width="stretch"):
             st.session_state["triage_profile"] = get_preset_profile("Loyal Long-Term Customer")
             st.rerun()
 
     with p_col3:
-        if st.button("⚡ Drifted High-Charge Customer", use_container_width=True):
+        if st.button("⚡ Drifted High-Charge Customer", width="stretch"):
             st.session_state["triage_profile"] = get_preset_profile("Drifted High-Charge Customer")
             st.rerun()
 
@@ -562,12 +563,13 @@ def render_retention_triage_page() -> None:
 
     with r_col1:
         st.plotly_chart(
-            generate_risk_gauge(prob, threshold=optimal_cutoff),
-            use_container_width=True,
+            generate_risk_gauge(prob, threshold=cutoff_applied),
+            width="stretch",
+            alt=f"Churn risk {prob:.1%}, decision cutoff {cutoff_applied:.1%}",
         )
 
         # Operational Decision Banner
-        if prob >= optimal_cutoff:
+        if pred:
             st.markdown(
                 f"""
                 <div class="glass-card" style="border-left: 5px solid #EF4444; margin-top: -10px;">
@@ -579,8 +581,9 @@ def render_retention_triage_page() -> None:
                         Retention Intervention Authorized
                     </div>
                     <div style="font-size: 0.85rem; color: #D1D5DB; line-height: 1.5;">
-                        Customer churn probability (<b>{prob:.1%}</b>) exceeds the cost-optimal decision threshold (<b>{optimal_cutoff:.1%}</b>).
-                        Expected penalty for unmitigated churn is <b>$200.00</b> vs <b>$20.00</b> retention incentive cost.
+                        Customer churn probability (<b>{prob:.1%}</b>) meets or exceeds the cost-optimal decision threshold (<b>{cutoff_applied:.1%}</b>).
+                        Expected penalty for unmitigated churn is <b>${cost_matrix.cost_fn:,.2f}</b>.
+                        A retention incentive costs <b>${cost_matrix.cost_fp:,.2f}</b>.
                     </div>
                 </div>
                 """,
@@ -591,15 +594,14 @@ def render_retention_triage_page() -> None:
                 f"""
                 <div class="glass-card" style="border-left: 5px solid #10B981; margin-top: -10px;">
                     <div style="display: flex; align-items: center; justify-content: space-between;">
-                        <span class="badge badge-emerald">✅ HEALTHY / RETAINED</span>
+                        <span class="badge badge-emerald">BELOW DECISION CUTOFF</span>
                         <span style="font-size: 0.82rem; color: #10B981; font-weight: 700;">TIER: {risk_tier.upper()}</span>
                     </div>
                     <div style="font-size: 1.15rem; font-weight: 700; color: #FFFFFF; margin: 0.5rem 0 0.3rem 0;">
                         No Intervention Required
                     </div>
                     <div style="font-size: 0.85rem; color: #D1D5DB; line-height: 1.5;">
-                        Customer churn probability (<b>{prob:.1%}</b>) is safely below the operational threshold (<b>{optimal_cutoff:.1%}</b>).
-                        Account is in good standing; standard proactive loyalty engagement applies.
+                        Customer churn probability (<b>{prob:.1%}</b>) is below the operational decision threshold (<b>{cutoff_applied:.1%}</b>).
                     </div>
                 </div>
                 """,
@@ -612,7 +614,8 @@ def render_retention_triage_page() -> None:
                 explanation.risk_drivers,
                 explanation.protective_factors,
             ),
-            use_container_width=True,
+            width="stretch",
+            alt="Feature contributions that raise or lower the predicted churn risk",
         )
 
     # 5. Frontline Action Plan & Strategy Recommendations

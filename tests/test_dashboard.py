@@ -63,6 +63,40 @@ def test_load_model_bundle_and_metadata(synthetic_model_bundle_dir) -> None:
     assert meta.get("feature_count") == 27
 
 
+@pytest.mark.parametrize(
+    "metadata, expected_cutoff, expected_auc, expected_features",
+    [
+        ({"optimal_threshold": "0.12", "holdout_roc_auc": "0.85", "features": ["Tenure Months"]},
+         "0.12", "0.8500 ROC-AUC", "1 numeric"),
+        ({"optimal_threshold": "broken", "holdout_roc_auc": [0.85], "features": "Tenure Months"},
+         "Unavailable", "Unavailable", "Unavailable"),
+    ],
+)
+def test_sidebar_status_handles_optional_metadata(
+    tmp_path, monkeypatch, synthetic_data_paths, metadata, expected_cutoff, expected_auc, expected_features
+) -> None:
+    import json
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.chdir(tmp_path)
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "metadata.json").write_text(json.dumps(metadata))
+    load_metadata.clear()
+    load_clean_dataset.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.app import render_sidebar_status\nrender_sidebar_status()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    status = "\n".join(block.value for block in app.sidebar.markdown)
+    assert f">{expected_cutoff}</code>" in status
+    assert f">{expected_auc}</code>" in status
+    assert f">{expected_features}</code>" in status
+    assert "100 accounts" in status
+
+
 def test_calculate_confusion_at_cutoff() -> None:
     """Verify confusion matrix and cost computation at specific cutoff."""
     y_true = np.array([1, 1, 0, 0, 1])
@@ -109,11 +143,108 @@ def test_compute_holdout_financial_impact(synthetic_model_bundle_dir, synthetic_
     assert impact["optimal"]["recall"] >= impact["default"]["recall"]
 
 
-def test_candidate_benchmarks_table() -> None:
+
+def test_kpi_overview_uses_observed_segments_and_holdout_size(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_clean_dataset, load_model_bundle
+
+    monkeypatch.chdir(tmp_path)
+    _, _, processed_dir = synthetic_data_paths
+    cohort_path = processed_dir / "Telco_customer_churn_cleaned.csv"
+    cohort = pd.read_csv(cohort_path)
+    cohort["Contract_Month-to-month"] = cohort["Churn Value"]
+    cohort["Contract_Two year"] = 0
+    cohort.to_csv(cohort_path, index=False)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
+        "render_kpi_overview_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert any("N=20" in caption.value for caption in app.caption)
+    assert any(
+        "Month-to-month: 100.0%" in block.value and "Two-year: unavailable" in block.value
+        for block in app.markdown
+    )
+
+
+
+def test_model_diagnostics_reports_a_corrupt_artifact_as_unavailable(
+    tmp_path, monkeypatch, synthetic_data_paths
+) -> None:
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_clean_dataset, load_model_bundle
+
+    monkeypatch.chdir(tmp_path)
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    # The pickle contains an incomplete list opcode sequence.
+    (models_dir / "model.joblib").write_bytes(b"\x80\x04l.")
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.model_diagnostics import render_model_diagnostics_page\n"
+        "render_model_diagnostics_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert any("model artifact or cleaned dataset" in message.value.lower() for message in app.info)
+
+
+def test_dashboard_reuses_the_trained_holdout_membership(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    import json
+
+    from streamlit.testing.v1 import AppTest
+    from final_project.data import load_and_split_data
+    from final_project.registry import ModelBundle
+
+    monkeypatch.chdir(tmp_path)
+    features_path, target_path, _ = synthetic_data_paths
+    trained_split = load_and_split_data(features_path, target_path, test_size=0.10, random_state=17)
+    meta_path = synthetic_model_bundle_dir / "metadata.json"
+    metadata = json.loads(meta_path.read_text())
+    metadata.update(test_samples=len(trained_split.X_test), random_state=17)
+    meta_path.write_text(json.dumps(metadata))
+    load_model_bundle.clear()
+
+    evaluated_rows = []
+    predict_proba = ModelBundle.predict_proba
+
+    def record_holdout(bundle, rows):
+        evaluated_rows.append(rows.index.tolist())
+        return predict_proba(bundle, rows)
+
+    monkeypatch.setattr(ModelBundle, "predict_proba", record_holdout)
+    for module, render in (
+        ("kpi_overview", "render_kpi_overview_page"),
+        ("model_diagnostics", "render_model_diagnostics_page"),
+    ):
+        app = AppTest.from_string(
+            f"from final_project.dashboard.pages.{module} import {render}\n{render}()"
+        ).run(timeout=10)
+        assert not app.exception
+
+    expected_rows = trained_split.X_test.index.tolist()
+    assert evaluated_rows == [expected_rows, expected_rows]
+
+
+def test_candidate_benchmarks_table_uses_the_loaded_dataset(tmp_path) -> None:
     """Verify candidate benchmark summary dataframe."""
     from final_project.dashboard.pages.model_diagnostics import get_candidate_benchmarks
 
-    df = get_candidate_benchmarks()
+    labels = [0] * 50 + [1] * 50
+    pd.DataFrame({"Tenure Months": labels}).to_csv(tmp_path / "X_features.csv", index=False)
+    pd.DataFrame({"Churn Value": labels}).to_csv(tmp_path / "y_target.csv", index=False)
+
+    df = get_candidate_benchmarks(str(tmp_path))
     assert isinstance(df, pd.DataFrame)
     assert len(df) == 6
     assert "Model" in df.columns
@@ -121,6 +252,7 @@ def test_candidate_benchmarks_table() -> None:
     assert "LightGBM" in df["Model"].values
     assert "Random Forest" in df["Model"].values
     assert "XGBoost" in df["Model"].values
+    assert (df["CV ROC-AUC"] == "1.0000 ± 0.0000").all()
 
 
 def test_diagnostic_curve_generators() -> None:
@@ -201,6 +333,38 @@ def test_drift_monitor_components(synthetic_simulation_artifacts, synthetic_refe
     assert "Sample Decay" in fig_decay.layout.title.text
 
 
+
+def test_drift_monitor_attributes_peak_psi_to_the_feature_and_week(
+    tmp_path, monkeypatch, synthetic_simulation_artifacts
+) -> None:
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_drift_metrics, load_feature_psi_matrix, load_retraining_logs
+
+    monkeypatch.chdir(tmp_path)
+    reference_dir = tmp_path / "data" / "reference"
+    reference_dir.mkdir()
+    live_dir = tmp_path / "data" / "live" / "features"
+    live_dir.mkdir(parents=True)
+    reference = pd.DataFrame({"Tenure Months": range(100), "Monthly Charges": range(100)})
+    reference.to_csv(reference_dir / "X_reference.csv", index=False)
+    reference.to_csv(live_dir / "week_1_features.csv", index=False)
+    reference.assign(**{"Tenure Months": [1] * len(reference)}).to_csv(
+        live_dir / "week_5_features.csv", index=False
+    )
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    peak_psi_card = next(block.value for block in app.get("html") if "Peak Feature PSI" in block.value)
+    assert "Tenure Months" in peak_psi_card
+    assert "Week 5" in peak_psi_card
+
+
 def test_retention_triage_components(synthetic_model_bundle_dir) -> None:
     """Verify customer triage presets, scoring, risk gauge, SHAP bars, and recommendations."""
     from final_project.dashboard.pages.retention_triage import (
@@ -262,18 +426,51 @@ def test_retention_triage_components(synthetic_model_bundle_dir) -> None:
         assert "expected_impact" in r
 
 
-def test_experiment_hub_components() -> None:
-    """Verify MLflow runs loading, parameter scatter generator, and candidate box plots."""
+
+@pytest.mark.parametrize(
+    "cutoff, probability, expected_ranges, expected_color",
+    [
+        (0.30, 0.30, [(0, 30), (30, 50), (50, 100)], "#F59E0B"),
+        (0.42, 0.38, [(0, 42), (42, 50), (50, 100)], "#10B981"),
+        (0.42, 0.50, [(0, 42), (42, 50), (50, 100)], "#EF4444"),
+        (0.50, 0.49, [(0, 50), (50, 100)], "#10B981"),
+        (0.70, 0.55, [(0, 50), (50, 100)], "#EF4444"),
+    ],
+)
+def test_risk_gauge_separates_risk_bands_from_decision_cutoff(
+    cutoff, probability, expected_ranges, expected_color
+) -> None:
+    from final_project.dashboard.pages.retention_triage import generate_risk_gauge
+
+    gauge = generate_risk_gauge(probability, threshold=cutoff).data[0].gauge
+
+    assert [tuple(step.range) for step in gauge.steps] == expected_ranges
+    assert gauge.bar.color == expected_color
+    assert gauge.threshold.value == pytest.approx(cutoff * 100)
+
+
+@pytest.mark.parametrize("absolute_uri", [False, True])
+def test_missing_mlflow_database_returns_empty_without_creating_file(
+    tmp_path, monkeypatch, absolute_uri
+) -> None:
     from final_project.dashboard.state import load_mlflow_runs
+
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "nonexistent_mlflow.db"
+    db_uri = f"sqlite:///{db_path if absolute_uri else db_path.name}"
+
+    runs_df = load_mlflow_runs(tracking_uri=db_uri)
+
+    assert runs_df.empty
+    assert not db_path.exists()
+
+
+def test_experiment_hub_components() -> None:
+    """Verify the parameter scatter generator and candidate box plots."""
     from final_project.dashboard.pages.experiment_hub import (
         generate_parameter_scatter,
         generate_algorithm_comparison_box,
     )
-
-    # 1. Runs loader returns empty dataframe when no runs or database exist (R5-1 Truthfulness)
-    runs_df = load_mlflow_runs(tracking_uri="sqlite:///nonexistent_mlflow.db")
-    assert isinstance(runs_df, pd.DataFrame)
-    assert runs_df.empty
 
     # 2. Parameter Scatter Plot with synthetic trial data
     synthetic_trials = pd.DataFrame([

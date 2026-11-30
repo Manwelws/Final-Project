@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from final_project.simulation import SimulationConfig
 from final_project.dashboard.state import (
     load_drift_metrics,
     load_retraining_logs,
@@ -233,8 +234,17 @@ def render_drift_monitor_page() -> None:
     # 2. Executive Stat Cards
     total_weeks = len(drift_df)
     retrain_count = int(drift_df["retrained"].sum()) if "retrained" in drift_df.columns else 0
-    max_psi_overall = float(drift_df["psi_max"].max()) if "psi_max" in drift_df.columns else 0.0
-    latest_auc = drift_df["retrain_model_auc_recent"].dropna().iloc[-1] if not drift_df["retrain_model_auc_recent"].dropna().empty else 0.84
+    feature_psi = psi_matrix.stack().dropna()
+    peak_feature_label = "Feature attribution unavailable"
+    if feature_psi.empty:
+        peak_psi = drift_df["psi_max"].max() if "psi_max" in drift_df.columns else np.nan
+    else:
+        peak_feature, peak_week = feature_psi.idxmax()
+        peak_psi = feature_psi.loc[peak_feature, peak_week]
+        peak_feature_label = f"{peak_feature} ({peak_week})"
+
+    live_auc = drift_df["retrain_model_auc_recent"].dropna()
+    latest_auc = float(live_auc.iloc[-1]) if not live_auc.empty else None
 
     # Dynamically compute deltas from data
     retrain_weeks = drift_df[drift_df["retrained"] == True]["week"].tolist() if "retrained" in drift_df.columns else []
@@ -243,10 +253,14 @@ def render_drift_monitor_page() -> None:
     drift_weeks = drift_df[drift_df["psi_status"] == "Significant Shift (Drift Detected)"]["week"].tolist() if "psi_status" in drift_df.columns else []
     psi_delta = f"Week {drift_weeks[0]} Onset (Drift)" if drift_weeks else "No Significant Drift"
 
-    if "never_retrain_auc_reference" in drift_df.columns and not drift_df["never_retrain_auc_reference"].dropna().empty:
+    auc_delta_variant = "neutral"
+    if latest_auc is None:
+        auc_delta = "Awaiting released labels"
+    elif "never_retrain_auc_reference" in drift_df.columns and not drift_df["never_retrain_auc_reference"].dropna().empty:
         never_auc = float(drift_df["never_retrain_auc_reference"].dropna().iloc[-1])
         auc_diff = latest_auc - never_auc
         auc_delta = f"{auc_diff:+.3f} vs Never-Retrain"
+        auc_delta_variant = "positive" if auc_diff >= 0 else "negative"
     else:
         auc_delta = "Baseline Unavailable"
 
@@ -255,7 +269,7 @@ def render_drift_monitor_page() -> None:
         render_metric_card(
             label="Streaming Timeline",
             value=f"{total_weeks} Weeks",
-            delta="2-Week Label Lag",
+            delta=f"{SimulationConfig().label_delay_weeks}-Week Label Lag",
             delta_variant="neutral",
             subtext="Weekly batch cycle",
             icon="⏱️",
@@ -272,18 +286,18 @@ def render_drift_monitor_page() -> None:
     with c3:
         render_metric_card(
             label="Peak Feature PSI",
-            value=f"{max_psi_overall:.2f}",
+            value=f"{peak_psi:.2f}" if pd.notna(peak_psi) else "Unavailable",
             delta=psi_delta,
             delta_variant="negative" if drift_weeks else "neutral",
-            subtext="Monthly Charges shift",
+            subtext=peak_feature_label,
             icon="⚠️",
         )
     with c4:
         render_metric_card(
             label="Live Retrained AUC",
-            value=f"{latest_auc:.4f}",
+            value=f"{latest_auc:.4f}" if latest_auc is not None else "Unavailable",
             delta=auc_delta,
-            delta_variant="positive" if "never_auc" in locals() and latest_auc >= never_auc else "neutral",
+            delta_variant=auc_delta_variant,
             subtext="Post-drift recovery",
             icon="🎯",
         )
@@ -294,7 +308,7 @@ def render_drift_monitor_page() -> None:
     st.markdown("#### 📈 Dual Monitoring Timeline (ADR 0001)")
     st.caption("Visualizing live rolling AUC performance decay alongside unsupervised Population Stability Index (PSI).")
     fig_timeline = generate_drift_timeline_chart(drift_df)
-    st.plotly_chart(fig_timeline, use_container_width=True)
+    st.plotly_chart(fig_timeline, width="stretch", alt="Weekly live ROC-AUC and Population Stability Index")
 
     st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
@@ -306,7 +320,7 @@ def render_drift_monitor_page() -> None:
         st.caption("Green (< 0.10) = Stable; Amber (0.10–0.25) = Moderate Shift; Red (>= 0.25) = Significant Covariate Drift.")
         if not psi_matrix.empty:
             fig_heatmap = generate_psi_heatmap(psi_matrix)
-            st.plotly_chart(fig_heatmap, use_container_width=True)
+            st.plotly_chart(fig_heatmap, width="stretch", alt="Population Stability Index by feature and week")
         else:
             st.info("Feature-level weekly data not available for heatmap.")
 
@@ -315,7 +329,7 @@ def render_drift_monitor_page() -> None:
         with col_decay:
             decay_rate_slider = st.slider("Exponential Decay Factor (rate)", 0.50, 0.99, 0.85, 0.05)
             fig_decay = generate_sample_decay_curve(decay_rate=decay_rate_slider)
-            st.plotly_chart(fig_decay, use_container_width=True)
+            st.plotly_chart(fig_decay, width="stretch", alt="Retraining sample weight by age in weeks")
         with col_text:
             st.markdown("##### 🧠 ADR 0001 Decision Context")
             st.markdown(
@@ -355,7 +369,7 @@ def render_drift_monitor_page() -> None:
             "Retrained?",
             "Decision Trigger Reason",
         ]
-        st.dataframe(display_df, hide_index=True, use_container_width=True)
+        st.dataframe(display_df, hide_index=True, width="stretch", alt="Retraining events and their triggers by week")
 
 
 if __name__ == "__main__":
