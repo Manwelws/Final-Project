@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
+Active specs, feature requests, and implementation tickets for this repo live in **GitHub Issues**. System architecture and Architecture Decision Records live in `docs/architecture.md` and `docs/adr/` (historical `specs/` and roadmap remediation files were retired). Use the `gh` CLI for all issue operations.
 
 ## Conventions
 
