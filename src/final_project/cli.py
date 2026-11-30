@@ -3,6 +3,18 @@ import logging
 from pathlib import Path
 import sys
 
+from final_project.data import load_and_split_data
+from final_project.models import (
+    BENCHMARK_ALL_ALGORITHMS,
+    CLI_ALGORITHM_CHOICES,
+    benchmark_candidates,
+)
+from final_project.pipeline import run_training
+from final_project.evaluation import run_evaluation
+from final_project.explainability import run_explanation
+from final_project.simulation import SimulationConfig, run_simulation
+
+
 class _DynamicStdout:
     def write(self, s: str):
         return sys.stdout.write(s)
@@ -33,18 +45,6 @@ if not logger.handlers:
     logger.addHandler(_err_handler)
     logger.setLevel(logging.INFO)
     logger.propagate = False
-
-from final_project.data import load_and_split_data
-from final_project.models import (
-    BENCHMARK_ALL_ALGORITHMS,
-    CLI_ALGORITHM_CHOICES,
-    benchmark_candidates,
-)
-from final_project.pipeline import run_training
-from final_project.evaluation import run_evaluation
-from final_project.explainability import run_explanation
-from final_project.simulation import SimulationConfig, run_simulation
-
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -348,11 +348,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "train":
-        logger.info(f"Starting training pipeline...")
+        logger.info("Starting training pipeline...")
         logger.info(f"  Data directory: {args.data_dir}")
         logger.info(f"  Output directory: {args.output_dir}")
         if args.tune:
-            logger.info(f"  Mode: Bayesian Hyperparameter Optimization (Optuna)")
+            logger.info("  Mode: Bayesian Hyperparameter Optimization (Optuna)")
             logger.info(f"  Tuning Budget: {args.n_trials} trials")
             logger.info(f"  MLflow Experiment: {args.experiment_name}")
         else:
@@ -374,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             random_state=args.random_state,
         )
 
-        logger.info(f"\nTraining completed successfully!")
+        logger.info("\nTraining completed successfully!")
         logger.info(f"  Winning Algorithm: {summary.algorithm}")
         logger.info(f"  Balanced: {summary.balanced}")
         logger.info(f"  Train samples: {summary.train_samples}")
@@ -445,15 +445,15 @@ def main(argv: list[str] | None = None) -> int:
         def_m = summary.default_metrics
         opt_m = summary.cost_optimal_metrics
 
-        logger.info(f"\nHoldout Evaluation Completed Successfully!")
+        logger.info("\nHoldout Evaluation Completed Successfully!")
         logger.info(f"  ROC-AUC: {summary.roc_auc:.4f}")
         logger.info(f"  PR-AUC:  {summary.pr_auc:.4f}")
         logger.info(f"  Brier Score: {summary.brier_score:.4f}")
-        logger.info(f"\nThreshold Optimization Summary:")
+        logger.info("\nThreshold Optimization Summary:")
         logger.info(f"  Default Cutoff (0.50):       Recall: {def_m.recall:.2%}, Loss: ${def_m.cost:,.0f}")
         logger.info(f"  Optimal Cutoff ({summary.optimal_threshold:.2f}):      Recall: {opt_m.recall:.2%}, Loss: ${opt_m.cost:,.0f}")
         logger.info(f"  Net Financial Savings:       ${summary.cost_savings:,.2f}")
-        logger.info(f"\nArtifacts Created:")
+        logger.info("\nArtifacts Created:")
         logger.info(f"  Markdown Report: {summary.report_path}")
         logger.info(f"  Diagnostic Plots ({len(summary.figures)}): {Path(args.report_dir) / 'figures'}")
         return 0
@@ -473,9 +473,9 @@ def main(argv: list[str] | None = None) -> int:
             random_state=args.random_state,
         )
 
-        logger.info(f"\nModel Explainability Completed Successfully!")
+        logger.info("\nModel Explainability Completed Successfully!")
         logger.info(f"  Samples explained: {result.samples_explained}")
-        logger.info(f"\nTop Parent Feature Importances (Aggregated Mean |SHAP|):")
+        logger.info("\nTop Parent Feature Importances (Aggregated Mean |SHAP|):")
         logger.info("=" * 60)
         logger.info(f"{'Rank':<5} {'Parent Feature':<30} {'Mean |SHAP|':<15}")
         logger.info("-" * 60)
@@ -546,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
             verbose=True,
         )
 
-        logger.info(f"\nSimulation Completed Successfully!")
+        logger.info("\nSimulation Completed Successfully!")
         logger.info(f"  Weeks executed: {len(results.drift_metrics)}")
         logger.info(f"  Retraining triggered at weeks: {results.retrained_weeks}")
         if results.final_retrain_auc_recent is not None:

@@ -1,5 +1,3 @@
-import pytest
-from pathlib import Path
 from final_project.data import load_and_split_data, DataSplit
 
 

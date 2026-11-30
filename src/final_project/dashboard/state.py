@@ -12,8 +12,6 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 import zlib
 
-logger = logging.getLogger(__name__)
-
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -25,6 +23,8 @@ from final_project.data import get_stratified_split, load_features_and_target
 from final_project.evaluation import compute_metrics_at_threshold
 from final_project.registry import ModelBundle
 from final_project.domain.cost import CostMatrix
+
+logger = logging.getLogger(__name__)
 
 
 @st.cache_data(show_spinner=False)

@@ -8,7 +8,6 @@ from final_project.domain.cost import CostMatrix
 from final_project.dashboard.styles import (
     COLORS,
     CUSTOM_CSS,
-    get_plotly_layout_defaults,
     style_plotly_figure,
 )
 from final_project.dashboard.state import (

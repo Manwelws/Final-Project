@@ -1,4 +1,3 @@
-import pytest
 import pandas as pd
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier

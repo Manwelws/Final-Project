@@ -155,7 +155,7 @@ def render_evaluation_plots(
     ]
     for ax, (title, m) in zip(axes, configs):
         matrix = np.array([[m.tn, m.fp], [m.fn, m.tp]])
-        cax = ax.matshow(matrix, cmap="Blues", alpha=0.8)
+        ax.matshow(matrix, cmap="Blues", alpha=0.8)
         for i in range(2):
             for j in range(2):
                 ax.text(j, i, f"{matrix[i, j]:,}", ha="center", va="center", color="black", fontsize=12)

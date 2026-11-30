@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import streamlit as st
 import plotly.graph_objects as go
-import plotly.io as pio
 
 # Color Palette Tokens
 COLORS = {

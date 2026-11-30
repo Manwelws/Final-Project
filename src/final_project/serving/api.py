@@ -10,10 +10,7 @@ import time
 from typing import Any
 import zlib
 from fastapi import FastAPI, HTTPException, status
-from fastapi.responses import JSONResponse
 from pydantic import ValidationError
-
-logger = logging.getLogger(__name__)
 
 from final_project.registry import ModelBundle
 from final_project.explainability import explain_customer_instance, get_or_create_explainer
@@ -32,6 +29,8 @@ from final_project.serving.adapter import (
     encode_batch_profiles,
     MODEL_FEATURE_NAMES,
 )
+
+logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path(os.environ.get("CHURN_MODELS_DIR", "models"))
 

@@ -1,6 +1,5 @@
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 import joblib
 import pandas as pd
@@ -8,7 +7,6 @@ import pandas as pd
 from final_project.data import load_and_split_data
 from final_project.models import (
     supports_class_weighting,
-    train_baseline_model,
     train_candidate_model,
 )
 from final_project.tuning import run_tuning_study

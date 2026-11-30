@@ -224,7 +224,7 @@ def render_drift_monitor_page() -> None:
 
     # 1. Load simulation artifacts
     drift_df = load_drift_metrics()
-    retrain_logs = load_retraining_logs()
+    load_retraining_logs()
     psi_matrix = load_feature_psi_matrix()
 
     if drift_df.empty:
@@ -247,7 +247,10 @@ def render_drift_monitor_page() -> None:
     latest_auc = float(live_auc.iloc[-1]) if not live_auc.empty else None
 
     # Dynamically compute deltas from data
-    retrain_weeks = drift_df[drift_df["retrained"] == True]["week"].tolist() if "retrained" in drift_df.columns else []
+    retrain_weeks = (
+        drift_df.loc[drift_df["retrained"].eq(True), "week"].tolist()
+        if "retrained" in drift_df.columns else []
+    )
     retrain_delta = f"Weeks {retrain_weeks}" if retrain_weeks else "No retrain events"
 
     drift_weeks = drift_df[drift_df["psi_status"] == "Significant Shift (Drift Detected)"]["week"].tolist() if "psi_status" in drift_df.columns else []

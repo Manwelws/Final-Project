@@ -26,6 +26,9 @@ jobs:
       - name: Sync dependencies from lockfile
         run: uv sync --frozen
 
+      - name: Run Ruff lint checks
+        run: uv run ruff check .
+
       - name: Run hermetic test suite
         run: uv run pytest -q
 

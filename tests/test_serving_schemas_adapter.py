@@ -6,9 +6,6 @@ from final_project.serving.schemas import (
     CustomerProfileRaw,
     CustomerFeaturesVector,
     CustomerPredictionRequest,
-    SinglePredictionResponse,
-    HealthResponse,
-    CustomerExplainResponse,
     BatchPredictionRequest,
 )
 from final_project.serving.adapter import (

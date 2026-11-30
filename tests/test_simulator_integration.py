@@ -1,4 +1,3 @@
-from pathlib import Path
 import pandas as pd
 import json
 
@@ -33,7 +32,7 @@ def test_drift_metrics_csv_structure_and_values(synthetic_simulation_artifacts):
     assert (post_drift["psi_max"] >= 0.25).all()
 
     # Verify retraining triggered at least in week 3 (initial) and week 7 (decay)
-    retrained_weeks = df[df["retrained"] == True]["week"].tolist()
+    retrained_weeks = df.loc[df["retrained"].eq(True), "week"].tolist()
     assert 3 in retrained_weeks
     assert 7 in retrained_weeks
 
