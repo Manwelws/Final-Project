@@ -60,7 +60,7 @@ All 30 Python files under `src/final_project/` are organized by architectural la
 
 | Module | Role | Verified Public Symbols |
 |---|---|---|
-| `final_project` ([`__init__.py`](../src/final_project/__init__.py)) | Top-level package facade (`__version__ = "0.1.0"`, 58 exports in `__all__`) | `main`, `run_training`, `PipelineRunSummary`, `load_and_split_data`, `load_features_and_target`, `DataSplit`, `train_baseline_model`, `TrainingResult`, `get_candidate_model`, `compute_scale_pos_weight`, `evaluate_model_cv`, `ModelCVMetrics`, `benchmark_candidates`, `run_tuning_study`, `TuningResult`, `run_evaluation`, `compute_metrics_at_threshold`, `optimize_threshold`, `ThresholdMetrics`, `OptimizationResult`, `EvaluationSummary`, `EvaluationContext`, `EvaluationReport`, `run_explanation`, `group_shap_by_parent_features`, `explain_customer_instance`, `ExplanationResult`, `CustomerExplanation`, `calculate_psi`, `compute_dataset_psi`, `compute_exponential_sample_weights`, `CostMatrix`, `DriftPolicy`, `RetrainingPolicy`, `ModelMetadata`, `ModelBundle`, `RiskPrediction`, `render_evaluation_plots`, `generate_evaluation_report`, `SimulationConfig`, `SimulationRunner`, `SimulationRunResults`, `DualDriftMonitor`, `StreamingBatchEngine`, `run_simulation`, `app`, `CustomerProfileRaw`, `CustomerFeaturesVector`, `CustomerPredictionRequest`, `SinglePredictionResponse`, `BatchPredictionRequest`, `BatchPredictionResponse`, `CustomerExplainResponse`, `HealthResponse`, `encode_raw_profile`, `encode_batch_profiles` |
+| `final_project` ([`__init__.py`](../src/final_project/__init__.py)) | Top-level package facade (`__version__ = "0.1.0"`, 57 exports in `__all__`) | `__version__`, `main`, `run_training`, `PipelineRunSummary`, `load_and_split_data`, `load_features_and_target`, `DataSplit`, `train_baseline_model`, `TrainingResult`, `get_candidate_model`, `compute_scale_pos_weight`, `evaluate_model_cv`, `ModelCVMetrics`, `benchmark_candidates`, `run_tuning_study`, `TuningResult`, `run_evaluation`, `compute_metrics_at_threshold`, `optimize_threshold`, `ThresholdMetrics`, `OptimizationResult`, `EvaluationSummary`, `EvaluationContext`, `EvaluationReport`, `run_explanation`, `group_shap_by_parent_features`, `explain_customer_instance`, `ExplanationResult`, `CustomerExplanation`, `calculate_psi`, `compute_dataset_psi`, `compute_exponential_sample_weights`, `CostMatrix`, `DriftPolicy`, `RetrainingPolicy`, `ModelMetadata`, `ModelBundle`, `RiskPrediction`, `render_evaluation_plots`, `generate_evaluation_report`, `SimulationConfig`, `SimulationRunner`, `SimulationRunResults`, `DualDriftMonitor`, `StreamingBatchEngine`, `run_simulation`, `app`, `CustomerProfileRaw`, `CustomerFeaturesVector`, `CustomerPredictionRequest`, `SinglePredictionResponse`, `BatchPredictionRequest`, `BatchPredictionResponse`, `CustomerExplainResponse`, `HealthResponse`, `encode_raw_profile`, `encode_batch_profiles` |
 | `final_project.cli` ([`cli.py`](../src/final_project/cli.py)) | Unified `argparse` CLI (`churn` / `final-project`) dispatching 7 subcommands | `build_parser`, `main` |
 
 ### 2.2 Data, Modeling, Tuning & Training
@@ -120,40 +120,25 @@ All 30 Python files under `src/final_project/` are organized by architectural la
 
 ## 3. Verified Internal Import Dependency Graph (`final_project.*`)
 
-Every edge below is directly verified from Python imports in `src/final_project/`:
+High-level subsystem dependency flow across the package layers (the top-level [`__init__.py`](../src/final_project/__init__.py) facade re-exports public symbols from CLI, Core ML Pipeline, Domain/Drift/Simulation, and Serving). Exact per-module edges are listed in the table below and directly verified from Python imports in `src/final_project/`:
 
 ```mermaid
 flowchart LR
-    data["data"]
-    models["models"]
-    drift["drift"]
-    cost["domain.cost"]
-    policies["domain.policies"]
-    risk["domain.risk"]
-    styles["dashboard.styles"]
+    CLI["CLI (cli)"]
+    CORE["Core ML Pipeline & Registry"]
+    DOMAIN["Domain, Drift & Simulation"]
+    SERVING["Serving (serving.*)"]
+    DASH["Dashboard (dashboard.*)"]
 
-    domain["domain"] --> cost & policies
-    tuning["tuning"] --> models
-    reporting["reporting"] --> cost
-    explainability["explainability"] --> data
-    registry["registry"] --> risk
-    evaluation["evaluation"] --> data & cost & registry & reporting
-    pipeline["pipeline"] --> data & models & tuning & registry & evaluation
-    simulation["simulation"] --> data & policies & drift
-
-    adapter["serving.adapter"] <-->|"lazy validator"| schemas["serving.schemas"]
-    serving["serving"] --> adapter & schemas & api["serving.api"]
-    api --> explainability & registry & adapter & schemas
-
-    dstate["dashboard.state"] --> data & cost & drift & evaluation & registry
-    pkpi["pages.kpi_overview"] --> dstate & styles & cost
-    pdiag["pages.model_diagnostics"] --> dstate & styles & cost & evaluation & models
-    pdrift["pages.drift_monitor"] --> dstate & styles & simulation
-    ptriage["pages.retention_triage"] --> dstate & styles & cost & risk & explainability & registry & adapter
-    pexp["pages.experiment_hub"] --> dstate & styles
-    dapp["dashboard.app"] --> dstate & styles & simulation & pkpi & pdiag & pdrift & ptriage & pexp
-
-    cli["cli"] --> data & models & pipeline & evaluation & explainability & simulation & api
+    CLI -->|"orchestrates"| CORE
+    CLI -->|"runs"| DOMAIN
+    CLI -->|"serves (lazy)"| SERVING
+    CORE -->|"cost & risk policies"| DOMAIN
+    DOMAIN -->|"data loading"| CORE
+    SERVING -->|"registry & SHAP"| CORE
+    DASH -->|"pipeline, eval, SHAP, registry"| CORE
+    DASH -->|"domain, drift, simulation"| DOMAIN
+    DASH -->|"feature adapter"| SERVING
 ```
 
 ### Module-by-Module Import Edge Table
