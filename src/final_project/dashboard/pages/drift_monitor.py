@@ -11,7 +11,6 @@ import streamlit as st
 from final_project.simulation import SimulationConfig
 from final_project.dashboard.state import (
     load_drift_metrics,
-    load_retraining_logs,
     load_feature_psi_matrix,
 )
 from final_project.dashboard.styles import (
@@ -224,7 +223,6 @@ def render_drift_monitor_page() -> None:
 
     # 1. Load simulation artifacts
     drift_df = load_drift_metrics()
-    load_retraining_logs()
     psi_matrix = load_feature_psi_matrix()
 
     if drift_df.empty:
