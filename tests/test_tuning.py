@@ -2,7 +2,7 @@ import pandas as pd
 from sklearn.datasets import make_classification
 import mlflow
 
-from final_project.tuning import run_tuning_study, TuningResult
+from final_project.tuning import _normalize_tracking_uri, run_tuning_study, TuningResult
 
 
 def test_run_tuning_study_fast_with_mlflow_logging(tmp_path):
@@ -17,7 +17,7 @@ def test_run_tuning_study_fast_with_mlflow_logging(tmp_path):
     X = pd.DataFrame(X_mat, columns=feature_cols)
     y = pd.Series(y_vec, name="target")
 
-    tracking_uri = f"file://{tmp_path / 'mlruns'}"
+    tracking_uri = (tmp_path / "mlruns").as_uri()
     exp_name = "test_optuna_mlflow_experiment"
 
     result = run_tuning_study(
@@ -39,6 +39,8 @@ def test_run_tuning_study_fast_with_mlflow_logging(tmp_path):
     # Verify model is fitted and can predict on X
     preds = result.best_model.predict_proba(X)
     assert preds.shape == (80, 2)
+    assert len(result.cv_fold_scores) == 2
+    assert result.cv_auc_std >= 0.0
 
     # Verify MLflow recorded the runs
     client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
@@ -88,3 +90,10 @@ def test_run_tuning_study_knn(tmp_path):
     assert isinstance(result.best_model.named_steps["classifier"], KNeighborsClassifier)
     preds = result.best_model.predict_proba(X)
     assert preds.shape == (80, 2)
+
+
+def test_normalize_tracking_uri_windows_drive():
+    raw_win = r"file://C:\Users\dev\Temp\mlruns"
+    assert _normalize_tracking_uri(raw_win) == "file:///C:/Users/dev/Temp/mlruns"
+    assert _normalize_tracking_uri("sqlite:///mlflow.db") == "sqlite:///mlflow.db"
+    assert _normalize_tracking_uri("file:///tmp/mlruns") == "file:///tmp/mlruns"

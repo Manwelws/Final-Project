@@ -1,5 +1,6 @@
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from typing import Any
 import numpy as np
 import pandas as pd
@@ -30,6 +31,8 @@ class TuningResult:
     best_roc_auc: float
     study: optuna.Study
     experiment_id: str
+    cv_auc_std: float = 0.0
+    cv_fold_scores: list[float] = field(default_factory=list)
 
 
 def _build_model_from_trial(
@@ -203,6 +206,15 @@ def _build_model_from_trial(
     return algorithm, balanced, params, model
 
 
+def _normalize_tracking_uri(tracking_uri: str) -> str:
+    """Normalize malformed Windows two-slash file://C:\\... URIs to RFC 8089 file:///C:/... format."""
+    match = re.match(r"^file://([A-Za-z]:[\\/].*)$", tracking_uri)
+    if match:
+        normalized_path = match.group(1).replace("\\", "/")
+        return f"file:///{normalized_path}"
+    return tracking_uri
+
+
 def run_tuning_study(
     X_train: pd.DataFrame,
     y_train: pd.Series,
@@ -217,7 +229,8 @@ def run_tuning_study(
     optuna.logging.set_verbosity(optuna.logging.WARNING)
 
     # Set up MLflow
-    mlflow.set_tracking_uri(tracking_uri)
+    resolved_uri = _normalize_tracking_uri(tracking_uri)
+    mlflow.set_tracking_uri(resolved_uri)
     experiment = mlflow.set_experiment(experiment_name)
     exp_id = experiment.experiment_id
 
@@ -273,6 +286,9 @@ def run_tuning_study(
             mean_pr = float(np.mean(fold_pr_scores))
             std_pr = float(np.std(fold_pr_scores))
 
+            trial.set_user_attr("cv_fold_scores", [float(s) for s in fold_roc_scores])
+            trial.set_user_attr("cv_roc_auc_std", std_roc)
+
             mlflow.log_metrics({
                 "cv_roc_auc": mean_roc,
                 "cv_roc_auc_std": std_roc,
@@ -297,6 +313,11 @@ def run_tuning_study(
 
     best_trial = study.best_trial
     best_algorithm = best_trial.params["algorithm"]
+    best_fold_scores = [
+        float(s)
+        for s in best_trial.user_attrs.get("cv_fold_scores", [float(best_trial.value)])
+    ]
+    best_cv_std = float(best_trial.user_attrs.get("cv_roc_auc_std", 0.0))
 
     # Reconstruct winning model and fit on complete training dataset
     _, _, best_clean_params, best_estimator = _build_model_from_trial(
@@ -314,4 +335,6 @@ def run_tuning_study(
         best_roc_auc=float(best_trial.value),
         study=study,
         experiment_id=exp_id,
+        cv_auc_std=best_cv_std,
+        cv_fold_scores=best_fold_scores,
     )

@@ -81,10 +81,18 @@ def run_training(
         )
 
         final_model = tuning_res.best_model
-        algo_name = final_model.__class__.__name__
+        algo_name = (
+            final_model.named_steps["classifier"].__class__.__name__
+            if hasattr(final_model, "named_steps") and "classifier" in final_model.named_steps
+            else final_model.__class__.__name__
+        )
         cv_auc_mean = tuning_res.best_roc_auc
-        cv_auc_std = 0.0
-        cv_fold_scores = [cv_auc_mean]
+        cv_auc_std = tuning_res.cv_auc_std
+        cv_fold_scores = (
+            list(tuning_res.cv_fold_scores)
+            if tuning_res.cv_fold_scores
+            else [cv_auc_mean]
+        )
         is_balanced = tuning_res.best_params.get("balanced", False)
 
     else:

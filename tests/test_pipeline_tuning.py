@@ -43,3 +43,5 @@ def test_run_training_with_tuning(tmp_path):
     assert "best_params" in meta
     assert meta["n_trials"] == 2
     assert "cv_auc_mean" in meta
+    assert len(meta["cv_fold_scores"]) == 2
+    assert meta["cv_auc_std"] >= 0.0
