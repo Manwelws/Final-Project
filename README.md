@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-94%2F94%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-166%2F166%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -21,16 +21,16 @@ In subscription-based telecommunications, customer acquisition costs 5–7× mor
 ChurnOps bridges advanced data science modeling and executive financial decisioning through a calibrated **Cost-Utility Matrix**:
 - **Cost of Missed Churner ($C_{\text{FN}}$)**: **$200.00** (lost future customer lifetime value).
 - **Cost of Retention Incentive ($C_{\text{FP}}$)**: **$20.00** (targeted discount or service upgrade).
-- **Optimal Decision Cutoff**: **`0.12`** (vs standard default `0.50`).
+- **Optimal Decision Cutoff**: **`0.10`** (vs standard default `0.50`).
 
 ### 💰 Business Impact on Holdout Portfolio (1,409 Customers)
 
-| Metric | Standard Baseline (Cutoff 0.50) | ChurnOps Optimized (Cutoff 0.12) | Business Advantage |
+| Metric | Standard Baseline (Cutoff 0.50) | ChurnOps Optimized (Cutoff 0.10) | Business Advantage |
 |---|---|---|---|
-| **Holdout Churn Recall** | 48.40% (181 / 374 captured) | **93.05%** (348 / 374 captured) | **+44.65% more churners saved** |
-| **Undetected Churners (FN)** | 193 missed | **26 missed** | **86.5% reduction in missed churn** |
-| **Financial Loss** | $36,740.00 | **$14,880.00** | **$21,860.00 Net Savings** |
-| **Business Cost Reduction** | Baseline | **-59.5%** | **Maximized Net Portfolio ROI** |
+| **Holdout Churn Recall** | 54.82% (205 / 374 captured) | **94.12%** (352 / 374 captured) | **+39.30% more churners saved** |
+| **Undetected Churners (FN)** | 169 missed | **22 missed** | **87.0% reduction in missed churn** |
+| **Financial Loss** | $36,100.00 | **$14,900.00** | **$21,200.00 Net Savings** |
+| **Business Cost Reduction** | Baseline | **-58.7%** | **Maximized Net Portfolio ROI** |
 
 ---
 
@@ -43,7 +43,7 @@ The system architecture, data flows, execution sequences, state machines, and de
 ```mermaid
 flowchart LR
     subgraph DataLayer["1. DATA LAYER"]
-        RAW["Raw Telco CSV\n(7,043 rows × 33 cols)"]
+        RAW["Raw Telco Excel\n(7,043 rows × 33 cols, .xlsx)"]
         NOTEBOOK["Cleaning Pipeline\n(cleaning_for_retraining.ipynb)"]
         CLEAN["Cleaned Dataset\n(X_features: 7043×27, y_target)"]
         STREAM["Reference & Live Stream\n(Baseline Holdout & Weeks 1–8)"]
@@ -51,11 +51,11 @@ flowchart LR
     end
 
     subgraph TrainLayer["2. TRAINING & EVALUATION LAYER"]
-        FACTORY["Candidate Model Factory\n(RF, LightGBM, XGBoost, MLP)"]
+        FACTORY["Candidate Model Factory\n(RF, LightGBM, XGBoost, MLP, LR, KNN, Stacking, Voting)"]
         WEIGHTS["Imbalance Strategy\n(Native Class Weights / pos_wt)"]
         OPTUNA["Bayesian Optimization\n(Optuna TPE + MedianPruner)"]
-        MLFLOW[("MLflow Tracking Hub\n./mlruns Store")]
-        EVAL["Cost-Utility Evaluation\n(C_FN=$200, C_FP=$20 -> Cutoff 0.12)"]
+        MLFLOW[("MLflow Tracking Hub\nsqlite:///mlflow.db")]
+        EVAL["Cost-Utility Evaluation\n(C_FN=$200, C_FP=$20 -> Cutoff 0.10)"]
         SHAP["SHAP Explainability\n(Parent Domain Aggregation)"]
 
         FACTORY --> WEIGHTS --> OPTUNA
@@ -65,8 +65,8 @@ flowchart LR
 
     subgraph ServingLayer["3. SERVING & DEPLOYMENT LAYER"]
         REGISTRY[("Model Artifact Registry\nmodels/model.joblib\nmodels/metadata.json")]
-        API["FastAPI REST Microservice\n(:8000 /health, /predict, /explain)"]
-        DOCKER["Docker Containerization\n(python:3.14-slim, Non-Root appuser)"]
+        API["FastAPI REST Microservice\n(:8000 /health, /ready, /predict, /predict/batch, /explain)"]
+        DOCKER["Docker Containerization\n(python:3.14-slim, Non-Root appuser UID 10001)"]
 
         REGISTRY --> API --> DOCKER
     end
@@ -87,7 +87,7 @@ flowchart LR
     STREAM --> DECAY
     REGISTRY --> DASH
     REGISTRY -.->|prior model| SIM
-    SIM ==>|promotes retrained model artifact| REGISTRY
+    SIM ==>|promotes retrained artifact| REGISTRY
     API -.->|live frontline scoring| DASH
 
     style DataLayer fill:#0B1120,stroke:#3B82F6,color:#F9FAFB
@@ -112,13 +112,12 @@ flowchart LR
         UC1["Predict Churn Risk (Single Customer)\n[POST /predict]"]
         UC2["Batch Score Customers\n[POST /predict/batch]"]
         UC3["Explain Prediction (SHAP Triage)\n[POST /explain]"]
-        UC4["Explore Data & Diagnostics\n[EDA Notebook & Dashboard]"]
-        UC5["Benchmark Candidate Models\n[churn benchmark]"]
-        UC6["Tune Hyperparameters (Optuna + MLflow)\n[churn train --tune]"]
-        UC7["Evaluate Model & Optimize Threshold\n[churn evaluate (cutoff 0.12)]"]
-        UC8["Monitor Feature Drift (PSI)\n[Unsupervised Live Monitor]"]
-        UC9["Detect Performance Decay & Retrain\n[ADR 0001 Retraining Simulator]"]
-        UC10["View Executive KPIs & Financial ROI\n[Streamlit Operations Dashboard]"]
+        UC4["Benchmark Candidate Models\n[churn benchmark]"]
+        UC5["Tune Hyperparameters (Optuna + MLflow)\n[churn train --tune]"]
+        UC6["Evaluate Model & Optimize Threshold\n[churn evaluate (cutoff 0.10)]"]
+        UC7["Monitor Feature Drift (PSI)\n[Unsupervised Live Monitor]"]
+        UC8["Detect Performance Decay & Retrain\n[ADR 0001 Retraining Simulator]"]
+        UC9["View Executive KPIs & Financial ROI\n[Streamlit Operations Dashboard]"]
     end
 
     subgraph AnalyticalActors["Analytical & Engineering Actors"]
@@ -129,23 +128,18 @@ flowchart LR
     CLIENT --> UC1
     CLIENT --> UC3
     SCHED --> UC2
+    SCHED --> UC7
     SCHED --> UC8
-    SCHED --> UC9
     FRONT --> UC1
     FRONT --> UC3
-    FRONT --> UC10
+    FRONT --> UC9
 
     DS --> UC4
     DS --> UC5
     DS --> UC6
-    DS --> UC7
-    DS --> UC9
-    EXEC --> UC7
-    EXEC --> UC10
-
-    UC1 -.->|«extends»| UC3
-    UC5 -.->|«includes»| UC6
-    UC7 -.->|«includes»| UC10
+    DS --> UC8
+    EXEC --> UC6
+    EXEC --> UC9
 
     style OperationalActors fill:#0B1120,stroke:#3B82F6,color:#F9FAFB
     style SystemBoundary fill:#111827,stroke:#6B7280,color:#F9FAFB
@@ -159,7 +153,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph Stage1["1. Source"]
-        RAW["Telco Customer Churn\nRaw Dataset\n(7,043 × 33)"]
+        RAW["Telco Customer Churn\nRaw Dataset\n(7,043 × 33, .xlsx)"]
     end
 
     subgraph Stage2["2. Processing"]
@@ -170,28 +164,27 @@ flowchart LR
     end
 
     subgraph Stage3["3. Split & Weight"]
-        SPLIT["Stratified 80/20 Split\n(5,634 Train / 1,409 Test)"]
+        SPLIT["Stratified 70/10/20 Split\n(4,929 Train / 705 Val / 1,409 Test)\nTrain+Val Refit (80%)"]
         PROD_WEIGHT["[PRODUCTION]\nNative Algorithmic Class Weights\n(balanced / scale_pos_weight)"]
-        STUDY_SMOTE["[STUDY ONLY - EXCLUDED]\nSMOTE Oversampling\n(Distorts sparse one-hot space)"]
         FEAT & TARG --> SPLIT
         SPLIT ==> PROD_WEIGHT
-        SPLIT -.-> STUDY_SMOTE
     end
 
     subgraph Stage4["4. Model Suite"]
-        LGBM["#1 LightGBM Classifier\n(ROC-AUC: 0.8528 ± 0.0104)"]
-        XGB["#2 XGBoost Classifier\n(ROC-AUC: 0.8492 ± 0.0118)"]
-        RF["#3 Random Forest Classifier\n(ROC-AUC: 0.8474 ± 0.0107)"]
-        BASELINES["Linear / SVM / Dummy Baselines\n(ROC-AUC: 0.76–0.81)"]
-        PROD_WEIGHT --> LGBM & XGB & RF
-        STUDY_SMOTE -.-> BASELINES
+        STACK["Stacking Ensemble\n(ROC-AUC: 0.8629 ± 0.0117)"]
+        VOTING["Soft Voting Ensemble\n(ROC-AUC: 0.8615 ± 0.0108)"]
+        LGBM["LightGBM\n(ROC-AUC: 0.8528 ± 0.0104)"]
+        RF["Random Forest\n(ROC-AUC: 0.8474 ± 0.0107)"]
+        XGB["XGBoost\n(ROC-AUC: 0.8382 ± 0.0120)"]
+        KNN["K-Nearest Neighbors\n(ROC-AUC: 0.8329 ± 0.0088)"]
+        PROD_WEIGHT --> STACK & VOTING & LGBM & RF & XGB & KNN
     end
 
     subgraph Stage5["5. Outputs"]
-        ARTIFACT["Production Model Artifact\nmodels/model.joblib\nmodels/metadata.json (Cutoff: 0.12)"]
+        ARTIFACT["Production Model Artifact\nmodels/model.joblib\nmodels/metadata.json (Cutoff: 0.10)"]
         EVAL_REPORTS["Holdout Evaluation & SHAP Reports\n(5 Diagnostic Curves & 6 SHAP Plots)"]
-        MLFLOW_RUNS[("MLflow Tracking Hub\n./mlruns Store")]
-        LGBM & XGB & RF --> ARTIFACT & EVAL_REPORTS & MLFLOW_RUNS
+        MLFLOW_RUNS[("MLflow Tracking Hub\nsqlite:///mlflow.db")]
+        STACK & VOTING & LGBM & RF & XGB & KNN --> ARTIFACT & EVAL_REPORTS & MLFLOW_RUNS
     end
 
     style Stage1 fill:#0B1120,stroke:#3B82F6,color:#F9FAFB
@@ -208,7 +201,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph Row1["Row 1: Exploration, Profiling & Collinearity Audit"]
-        S1["1. Load Dataset\n7,043 × 33 raw\nInspect dtypes & nulls"]
+        S1["1. Load Dataset\n7,043 × 33 raw (.xlsx)\nInspect dtypes & nulls"]
         S2["2. Target Balance\n5,174 Retained (73.5%)\n1,869 Churned (26.5%)\n2.77:1 Imbalance Ratio"]
         S3["3. Feature Distributions\n27 numeric features\nHistograms & KDEs\nStratified by churn"]
         S4["4. Correlations\nFull matrix heatmap\nTop-10 correlation pairs\nCollinearity audit"]
@@ -240,7 +233,7 @@ sequenceDiagram
     participant DL as DataLoader (final_project.data)
     participant TP as TrainPipeline (final_project.pipeline)
     participant TUNER as Optuna Tuner (final_project.tuning)
-    participant MLF as MLflow Store (./mlruns)
+    participant MLF as MLflow Store (sqlite:///mlflow.db)
     participant EV as Evaluator (final_project.evaluation)
     participant REG as ModelRegistry (final_project.registry)
 
@@ -249,29 +242,22 @@ sequenceDiagram
     DS->>DL: 2. get_stratified_split(X, y, test_size=0.20)
     DL-->>DS: X_train (5,634), X_test (1,409), y_train, y_test
 
-    rect rgb(30, 41, 59)
-        Note over DS,MLF: Strategy A: SMOTE Oversampling Benchmark (Evaluated & Excluded)
-        DS->>TP: 3. benchmark_smote_baseline(X_train, y_train)
-        TP->>MLF: 4. log_metrics(smote_runs, cv_auc=0.835)
-        Note over TP,MLF: Distorts categorical binary distributions - discarded for production
-    end
-
     rect rgb(6, 78, 59)
-        Note over DS,REG: Strategy B: Native Class Weights + Optuna Bayesian Optimization [PRODUCTION]
-        DS->>TUNER: 5. run_optuna_study(n_trials=50, candidates=[RF, LGBM, XGB])
+        Note over DS,REG: Strategy: Native Class Weights + Optuna Bayesian Optimization [PRODUCTION]
+        DS->>TUNER: 3. run_optuna_study(n_trials=50, candidates=[RF, LGBM, XGB, MLP, LR, KNN, Stacking, Voting])
         loop 50 Bayesian Trials
             TUNER->>TUNER: sample hyperparameters (TPESampler)
-            TUNER->>MLF: log_params(trial_params), log_metrics(fold_auc)
+            TUNER->>MLF: log_params(trial_params), log_metrics(fold_auc), set_tags(...)
             opt Intermediate validation below threshold
                 TUNER->>TUNER: prune trial early (MedianPruner)
                 TUNER->>MLF: set_tag("status", "PRUNED")
             end
         end
-        TUNER-->>DS: Best trial: LightGBM (CV ROC-AUC: 0.8528 ± 0.0104)
-        DS->>EV: 6. evaluate_model(best_model, X_test, y_test, cost_fn=200, cost_fp=20)
-        EV-->>DS: Optimal Cutoff = 0.12 (Loss: $14,880 vs $36,740 - Net Savings: $21,860)
-        DS->>REG: 7. ModelBundle.save("models", model, metadata)
-        DS->>EV: 8. generate_evaluation_report() & generate_shap_plots()
+        TUNER-->>DS: Best trial: Stacking Ensemble (CV ROC-AUC: 0.8629 ± 0.0117)
+        DS->>EV: 4. evaluate_model(best_model, X_test, y_test, cost_fn=200, cost_fp=20)
+        EV-->>DS: Optimal Cutoff = 0.10 (Loss: $14,900 vs $36,100 - Net Savings: $21,200)
+        DS->>REG: 5. ModelBundle.save("models", model, metadata)
+        DS->>EV: 6. generate_evaluation_report() & generate_shap_plots()
         EV-->>DS: Markdown report & diagnostic figures saved to reports/
     end
 ```
@@ -419,12 +405,10 @@ stateDiagram-v2
     state RetrainingEngine {
         [*] --> ApplyExponentialWeighting: w = 0.85^(weeks_old)
         ApplyExponentialWeighting --> FitCandidatePipeline: Fit Production Model with Sample Weights
-        FitCandidatePipeline --> ValidateOnReferenceAndLive: Verify Reference AUC >= 0.84 & Live AUC Recovery
-        ValidateOnReferenceAndLive --> ExportRetrainedArtifacts: Export to models/retrained/week_N/
+        FitCandidatePipeline --> ExportRetrainedArtifacts: Export to models/retrained/week_N/
     }
 
-    RetrainingEngine --> PromoteActiveModel: Overwrite models/model.joblib & metadata.json
-    PromoteActiveModel --> LogMetricsToDriftCSV: Update best_recent_auc benchmark
+    RetrainingEngine --> LogMetricsToDriftCSV: Update best_recent_auc benchmark
     LogMetricsToDriftCSV --> [*]: Ready for Week N+1 Batch
 ```
 
@@ -445,7 +429,11 @@ sequenceDiagram
     Note over Client,SHAP: 1. Health & Readiness Verification
     Client->>API: GET /health
     API->>BND: verify model loaded & inspect optimal threshold
-    API-->>Client: 200 OK {"status": "healthy", "algorithm": "RandomForestClassifier", "optimal_threshold": 0.12}
+    API-->>Client: 200 OK {"status": "healthy", "algorithm": "RandomForestClassifier", "model_algorithm": "RandomForestClassifier", "optimal_threshold": 0.1, "holdout_roc_auc": 0.8435725541863649, "holdout_pr_auc": 0.6442233618907703, "model_timestamp": "2026-11-27T08:00:34.519657+00:00", "feature_count": 27}
+
+    Client->>API: GET /ready
+    API->>BND: verify SHA-256 artifact integrity & bundle readiness
+    API-->>Client: 200 OK {"status": "ready", "algorithm": "RandomForestClassifier", "optimal_threshold": 0.1}
 
     Note over Client,SHAP: 2. Single Customer Scoring & Decisioning
     Client->>API: POST /predict {"Contract": "Month-to-month", "Monthly Charges": 89.5, ...}
@@ -457,8 +445,8 @@ sequenceDiagram
         API->>ADP: encode_raw_profile(profile) -> 1x27 numeric DataFrame
         ADP-->>API: encoded_df
         API->>BND: bundle.predict_risk(encoded_df)
-        BND-->>API: RiskPrediction(prob=0.83, pred=1, tier="High", threshold=0.12)
-        API-->>Client: 200 OK {"churn_probability": 0.83, "churn_prediction": 1, "risk_tier": "High", "threshold_applied": 0.12}
+        BND-->>API: RiskPrediction(prob=0.89, pred=1, tier="High", threshold=0.1)
+        API-->>Client: 200 OK {"churn_probability": 0.89, "churn_prediction": 1, "risk_tier": "High", "threshold_applied": 0.1, "model_algorithm": "RandomForestClassifier"}
     end
 
     Note over Client,SHAP: 3. Real-Time Frontline Retention SHAP Triage
@@ -467,19 +455,19 @@ sequenceDiagram
     ADP-->>API: encoded_df
     API->>SHAP: explain_customer_instance(bundle.model, encoded_df)
     SHAP->>SHAP: compute TreeExplainer SHAP values & group one-hot features to parent domains
-    SHAP-->>API: CustomerExplanation(risk_drivers, protective_factors, base_value, prob)
-    API-->>Client: 200 OK {"risk_drivers": [["Tenure Months", +0.114], ["Contract", +0.112]], "protective_factors": [["Multiple Lines", -0.031]]}
+    SHAP-->>API: CustomerExplanation(churn_probability, base_value, risk_drivers, protective_factors)
+    API-->>Client: 200 OK {"churn_probability": 0.89, "base_value": 0.265, "risk_drivers": [{"parent_feature": "Tenure Months", "shap_impact": 0.114}, {"parent_feature": "Contract", "shap_impact": 0.112}], "protective_factors": [{"parent_feature": "Multiple Lines", "shap_impact": -0.031}], "top_risk_driver": "Tenure Months", "attribution_method": "exact"}
 
     Note over Client,SHAP: 4. High-Throughput Batch Scoring
     Client->>API: POST /predict/batch [{"profile": {...}}, {"profile": {...}}]
     API->>ADP: vectorized batch encoding
     API->>BND: bundle.predict_risk(batch_df)
-    API-->>Client: 200 OK {"predictions": [...], "count": N}
+    API-->>Client: 200 OK {"predictions": [...], "count": N, "threshold_applied": 0.1, "model_algorithm": "RandomForestClassifier"}
 ```
 
 ---
 
-### Figure 9: Multi-Stage Docker Container & Volume Deployment Topology (Milestone 3 & 4)
+### Figure 9: Single-Service Docker Deployment Topology
 
 ```mermaid
 flowchart TB
@@ -490,26 +478,19 @@ flowchart TB
 
     subgraph DockerHost["Production Docker Host / Cloud VM Environment"]
         subgraph DockerCompose["docker-compose.yml Runtime Network (bridge)"]
-            subgraph ChurnService["Container 1: churn-service (:8000)"]
-                APPUSER_API["User: appuser (non-root UID 1000)"]
+            subgraph ChurnService["Container 1: churn-api (:8000)"]
+                APPUSER_API["User: appuser (non-root UID/GID 10001)"]
                 FASTAPI_APP["FastAPI Application\n(final_project.serving.api)"]
                 UVICORN["Uvicorn ASGI Server (:8000)"]
                 HEALTH["HEALTHCHECK Probe\n(curl -f http://localhost:8000/health)"]
                 APPUSER_API --> UVICORN --> FASTAPI_APP
                 HEALTH -.->|probes every 30s| UVICORN
             end
-
-            subgraph DashboardService["Container 2: dashboard (:8501)"]
-                APPUSER_DASH["User: appuser (non-root UID 1000)"]
-                STREAMLIT["Streamlit Operations Dashboard\n(5 Interactive Pages)"]
-                APPUSER_DASH --> STREAMLIT
-            end
         end
 
         subgraph PersistentVolumes["Host Mounted Storage Volumes"]
-            VOL_MODELS[("./models/\n(Read-Only Artifact Mount)\nmodel.joblib, metadata.json")]
+            VOL_MODELS[("./models/\n(Read-Only Artifact Mount)\nmodel.joblib, metadata.json\nSHA-256 verified at startup")]
             VOL_DATA[("./data/ & ./reports/\n(Processed Data, Baseline, Live Batches, Plots)")]
-            VOL_MLRUNS[("./mlruns/\n(MLflow Experiment & Trial Tracking Store)")]
         end
     end
 
@@ -517,15 +498,12 @@ flowchart TB
     BROWSER_USER -->|HTTP :8501| STREAMLIT
 
     STREAMLIT -.->|internal REST triage requests| UVICORN
-    VOL_MODELS ==>|ro mount| ChurnService & DashboardService
-    VOL_DATA ==>|rw mount| DashboardService
-    VOL_MLRUNS ==>|rw mount| DashboardService
+    VOL_MODELS ==>|ro mount| ChurnService
 
     style Clients fill:#0B1120,stroke:#3B82F6,color:#F9FAFB
     style DockerHost fill:#111827,stroke:#4B5563,color:#F9FAFB
     style DockerCompose fill:#1E1B4B,stroke:#8B5CF6,color:#F9FAFB
     style ChurnService fill:#064E3B,stroke:#10B981,color:#F9FAFB
-    style DashboardService fill:#4A044E,stroke:#EC4899,color:#F9FAFB
     style PersistentVolumes fill:#1F2937,stroke:#F59E0B,color:#F9FAFB
 ```
 
@@ -533,18 +511,46 @@ flowchart TB
 
 ## 🏆 Model Benchmark & Evaluation Diagnostics
 
-All candidate tree ensembles were benchmarked across **5-Fold Stratified Cross-Validation** on 5,634 training samples:
+All candidate model families were benchmarked across **5-Fold Stratified Cross-Validation** on 5,634 training samples:
 
-| Rank | Model Architecture | Weighting Strategy | CV ROC-AUC (mean ± std) | CV PR-AUC (mean ± std) | Selection Status |
-|:---:|---|---|:---:|:---:|:---:|
-| 🥇 | **LightGBM** | Balanced (`scale_pos_weight`) | **0.8528 ± 0.0104** | **0.6668 ± 0.0283** | **Best Tree Candidate** |
-| 🥈 | **LightGBM** | Native Unweighted | **0.8517 ± 0.0083** | **0.6680 ± 0.0280** | Candidate |
-| 🥉 | **Random Forest** | Balanced (`class_weight`) | **0.8482 ± 0.0114** | **0.6450 ± 0.0328** | Candidate |
-| 4 | **Random Forest** | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 | Production Default |
-| 5 | **XGBoost** | Native Unweighted | 0.8382 ± 0.0120 | 0.6401 ± 0.0298 | Evaluated |
-| 6 | **XGBoost** | Balanced (`scale_pos_weight`) | 0.8379 ± 0.0093 | 0.6431 ± 0.0249 | Evaluated |
+| Rank | Model Architecture | Weighting Strategy | CV ROC-AUC (mean ± std) | CV PR-AUC (mean ± std) |
+|:---:|---|---|:---:|:---:|
+| 1 | Stacking Ensemble (Tree + Linear → LR) | Unweighted | 0.8629 ± 0.0117 | 0.6842 ± 0.0226 |
+| 2 | Stacking Ensemble (Tree + Linear → LR) | Balanced | 0.8621 ± 0.0124 | 0.6834 ± 0.0239 |
+| 3 | Soft Voting Ensemble (Tree + Linear) | Unweighted | 0.8615 ± 0.0108 | 0.6790 ± 0.0258 |
+| 4 | Soft Voting Ensemble (Tree + Linear) | Balanced | 0.8611 ± 0.0121 | 0.6782 ± 0.0265 |
+| 5 | Bagged Logistic Regression | Unweighted | 0.8591 ± 0.0125 | 0.6802 ± 0.0197 |
+| 6 | Bagged Logistic Regression | Balanced | 0.8590 ± 0.0125 | 0.6794 ± 0.0202 |
+| 7 | Logistic Regression (Scaled) | Unweighted | 0.8589 ± 0.0126 | 0.6796 ± 0.0200 |
+| 8 | Logistic Regression (Scaled) | Balanced | 0.8588 ± 0.0125 | 0.6786 ± 0.0208 |
+| 9 | LightGBM | Balanced (`scale_pos_weight`) | 0.8528 ± 0.0104 | 0.6668 ± 0.0283 |
+| 10 | LightGBM | Native Unweighted | 0.8517 ± 0.0083 | 0.6680 ± 0.0280 |
+| 11 | MLP Neural Network (Scaled) | Balanced | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+| 12 | MLP Neural Network (Scaled) | Native Unweighted | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+| 13 | Random Forest | Balanced (`class_weight`) | 0.8482 ± 0.0114 | 0.6450 ± 0.0328 |
+| 14 | Random Forest | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 |
+| 15 | XGBoost | Native Unweighted | 0.8382 ± 0.0120 | 0.6401 ± 0.0298 |
+| 16 | XGBoost | Balanced (`scale_pos_weight`) | 0.8379 ± 0.0093 | 0.6431 ± 0.0249 |
+| 17 | K-Nearest Neighbors (Scaled) | Native Unweighted | 0.8329 ± 0.0088 | 0.5878 ± 0.0230 |
 
-*In addition to tree ensembles, the candidate model factory (`src/final_project/models.py`) supports Multi-Layer Perceptrons (`mlp` / `MLPClassifier`), Logistic Regression with standard scaling, Bagged Logistic Regression, K-Nearest Neighbors, Soft Voting, and Stacking Classifiers.*
+*SMOTE oversampling, SVM, and Dummy baselines were evaluated during the study and excluded from production because they distort sparse one-hot categorical space or add no discriminative value. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split.*
+
+### Production Holdout Evaluation (1,409 Unseen Customers)
+
+- **Algorithm**: `RandomForestClassifier` (unweighted)
+- **Train / Validation / Holdout**: 4,929 / 705 / 1,409 (70/10/20 stratified)
+- **Holdout ROC-AUC**: `0.8436` | **PR-AUC**: `0.6442` | **Brier Calibration**: `0.1373` (<0.15 strong calibration)
+- **CV ROC-AUC**: `0.8404 ± 0.0061`
+- **Artifact SHA-256**: `afe133c734fc4096900a8f69da3162bab38d47ff38d73fbb3b6f4f5fb5b4b38e`
+- **Model Timestamp**: `2026-11-27T08:00:34.519657+00:00`
+
+| Decision Strategy | Threshold | Precision | Recall | F1 Score | F2 Score | False Negatives | False Positives | Expected Loss ($) |
+|---|---|---|---|---|---|---|---|---|
+| **Default Threshold** | `0.50` | 0.641 | 0.548 | 0.591 | 0.564 | 169 | 115 | **$36,100** |
+| **Max F1 Threshold** | `0.43` | 0.608 | 0.650 | 0.628 | 0.641 | 131 | 157 | **$29,340** |
+| **Cost-Optimal (ChurnOps)** | **`0.10`** | 0.401 | **0.941** | 0.563 | **0.742** | **22** | 525 | **$14,900** |
+
+Business Loss Formula: $\text{Loss} = 200 \times \text{FN} + 20 \times \text{FP}$. Shifting the cutoff from `0.50` to `0.10` captures 147 additional at-risk churners, reducing missed-churn loss from $33,800 to $4,400, for a net business savings of **$21,200.00 (58.7% reduction)**.
 
 ### 🔍 Interpretability & Frontline Explainability
 
@@ -558,12 +564,13 @@ ChurnOps decomposes 27 one-hot preprocessed features back into intuitive parent 
 
 Simulates production streaming conditions over an 8-week horizon with realistic operational constraints:
 - **2-Week Label Lag**: Customer churn status is confirmed only after 14 days of inactivity.
-- **Covariate & Concept Drift**: Injected at Week 5 (Monthly Charges ×1.25, Tenure ×0.7, 30% label flip on high-charge retained customers).
+- **Covariate & Concept Drift**: Injected at Week 5 (Monthly Charges ×1.25, Tenure Months ×0.70, 30% label flip on high-charge retained customers). Week 5 peak PSI is driven by `Tenure Months` (psi_max 4.3499; psi_mean 0.2288).
 - **Dual Triggering Architecture**:
-  1. *Unsupervised PSI Monitor*: Detects feature distribution shifts (`Monthly Charges` PSI jumps from <0.04 to 4.35 at Week 5).
-  2. *Supervised Decay Trigger*: Fires when rolling 2-week live AUC drops $\ge 0.05$ below the historical peak.
-- **Trigger Timeline & Baseline**: Retraining triggers at **Week 3** (initial warm-up), **Week 5**, and **Week 7** under performance decay. The **never-retrain baseline** holds flat at **~0.836 AUC** on static reference.
+  1. *Unsupervised PSI Monitor*: Detects feature distribution shifts (`PSI >= 0.25` → Significant Shift).
+  2. *Supervised Decay Trigger*: Fires when rolling 2-week live AUC drops **strictly > 0.05** below the historical peak (`live_auc < best_auc - 0.05`).
+- **Trigger Timeline & Baseline**: Retraining triggers at **Week 3** (initial warm-up), **Week 5**, and **Week 7** under performance decay. The **never-retrain baseline** holds flat at **0.8363 AUC** on static reference.
 - **Exponential Sample Decay**: Applies recency weight $w = 0.85^{\text{weeks\_old}}$ during retraining, preventing stale data from diluting recent drift patterns.
+- **Artifacts**: Retrained checkpoints and metadata are exported to `models/retrained/week_N/` (weeks 3, 5, 7).
 
 ---
 
@@ -618,14 +625,14 @@ The REST API will be accessible on port `8000` with automated container healthch
 
 ```bash
 # Run 8-week streaming retraining pipeline
-python notebooks/simulate_retraining.py
+uv run python notebooks/simulate_retraining.py
 ```
 
 ### 6. Run Automated Test Suite
 
 ```bash
-# Run all 94 automated tests
-uv run pytest
+# Run all 166 automated tests
+uv run pytest -q
 ```
 
 ---
@@ -636,7 +643,7 @@ The `churn` console CLI provides end-to-end management of the pipeline:
 
 ```bash
 # 1. Benchmark candidate models with 5-fold cross-validation
-uv run churn benchmark --cv-folds 5
+uv run churn benchmark --all
 
 # 2. Train baseline model or run Bayesian optimization
 uv run churn train --algorithm random_forest
@@ -664,11 +671,11 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 
 | Method | Endpoint | Description | Sample Payload |
 |---|---|---|---|
-| `GET` | `/health` | Shallow liveness healthcheck | None |
-| `GET` | `/ready` | Deep readiness check: verifies loaded model bundle and cutoff | None |
-| `POST` | `/predict` | Single customer prediction with risk tier | `{"Contract": "Month-to-month", "Monthly Charges": 85.0, ...}` |
-| `POST` | `/predict/batch` | High-throughput batch scoring (supports list `[...]` or `{"items": [...]}`) | `[{"Contract": "One year", ...}]` or `{"items": [{"Contract": "One year", ...}]}` |
-| `POST` | `/explain` | Signed parent SHAP attribution decomposition | `{"profile": {"Contract": "Month-to-month", ...}}` |
+| `GET` | `/health` | Shallow liveness healthcheck; returns model metadata | None |
+| `GET` | `/ready` | Deep readiness check: verifies loaded model bundle and SHA-256 artifact integrity | None |
+| `POST` | `/predict` | Single customer prediction with risk tier | `{"CustomerID": "cust-001", "Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}` |
+| `POST` | `/predict/batch` | High-throughput batch scoring (list `[...]` or `{"items": [...]}`) | `[{"Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}]` |
+| `POST` | `/explain` | Signed parent SHAP attribution decomposition | `{"profile": {"Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}}` |
 
 ---
 
@@ -680,45 +687,64 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │   │   ├── X_features.csv        # 7,043 × 27 preprocessed numeric features
 │   │   ├── y_target.csv          # Churn Value binary labels (0/1)
 │   │   └── Telco_customer_churn_cleaned.csv
-│   ├── raw/                      # Original source Excel file
-│   ├── reference/                # Reference dataset for PSI monitoring
+│   ├── raw/                      # Original source Excel file (.xlsx)
+│   ├── reference/                # Static pre-drift reference holdout (15% of population)
 │   ├── live/                     # Streaming weekly batches (weeks 1–8)
 │   ├── drift/                    # Output drift metrics CSV
 │   └── retraining/               # Retraining artifacts per week
 ├── models/
 │   ├── model.joblib              # Serialized production model artifact
-│   └── metadata.json             # Typed training & evaluation metadata
+│   ├── metadata.json             # Typed training & evaluation metadata
+│   └── retrained/                # Retrained checkpoints per week (week_3, week_5, week_7)
+│       └── week_N/
+│           └── metrics.json
 ├── notebooks/
 │   ├── cleaning_for_retraining.ipynb
 │   └── simulate_retraining.py    # Retraining simulation runner
 ├── reports/                      # Holdout evaluation markdown & SHAP plots
-├── specs/                        # Engineering specifications & ADRs
-│   ├── implementation_plan.md    # Full project roadmap & diagrams
-│   ├── milestone_2_spec.md
-│   ├── milestone_3_spec.md
-│   └── milestone_4_spec.md
+│   ├── evaluation_report.md
+│   └── figures/
 ├── src/final_project/
+│   ├── __init__.py               # Package marker
 │   ├── cli.py                    # Unified console CLI (`churn`)
 │   ├── data.py                   # Data loaders & stratified splitting
-│   ├── domain/                   # CostMatrix & business domain models
+│   ├── domain/                   # CostMatrix & business domain models (risk, policies)
+│   ├── reporting.py              # Evaluation report & figure generation
 │   ├── drift.py                  # PSI & streaming drift algorithms
 │   ├── evaluation.py             # Evaluation & threshold optimization
 │   ├── explainability.py         # SHAP TreeExplainer & parent grouping
-│   ├── models.py                 # Tree ensemble factories & benchmark
+│   ├── models.py                 # Model factories & benchmark
 │   ├── pipeline.py               # Training pipeline orchestration
 │   ├── registry.py               # ModelBundle & metadata schemas
 │   ├── simulation.py             # Streaming engine implementation
 │   ├── tuning.py                 # Optuna & MLflow Bayesian tuning
 │   ├── serving/                  # FastAPI REST service & adapters
+│   │   ├── __init__.py
+│   │   ├── api.py                # FastAPI app & 5 routes
+│   │   ├── schemas.py            # Pydantic v2 request/response schemas
+│   │   └── adapter.py            # Profile ↔ feature-vector resolution
 │   └── dashboard/                # Streamlit Operations Dashboard
+│       ├── __init__.py
 │       ├── app.py                # Main router & design shell
 │       ├── styles.py             # Dark modern design system tokens
 │       ├── state.py              # Cached loaders & KPI calculations
 │       └── pages/                # 5 dedicated dashboard views
-├── tests/                        # 94 automated pytest test cases across 23 modules
-├── docker-compose.yml
-├── Dockerfile
+├── tests/                        # 166 automated pytest test cases across 24 modules
+├── docs/
+│   ├── architecture.md           # Canonical system architecture
+│   ├── adr/                      # Architecture Decision Records (0001, 0002)
+│   └── deployment/
+│       └── azure.md              # Azure Container Apps deployment guide
+├── .github/
+│   └── workflows/
+│       └── ci.yml                # CI: ruff, pytest, docker build
+├── mlflow.db                     # MLflow SQLite tracking store
 ├── pyproject.toml
+├── uv.lock
+├── Dockerfile
+├── docker-compose.yml
+├── AGENTS.md
+├── GLOSSARY.md
 └── README.md
 ```
 

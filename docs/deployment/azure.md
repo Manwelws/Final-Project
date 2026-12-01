@@ -49,7 +49,7 @@ az acr build \
   --file Dockerfile .
 ```
 > [!NOTE]
-> Per ADR 0002 (Decision D4), the production model artifact (`models/model.joblib`) and metadata (`models/metadata.json`) are committed into source control and baked directly into the image. At container startup, `ModelBundle.load` computes the SHA-256 hash of the artifact and validates it against `metadata.json` before deserialization, ensuring zero-trust bytecode integrity.
+> Per ADR 0002 (Decision D4), the production model artifact (`models/model.joblib`) and metadata (`models/metadata.json`) are committed into source control and baked directly into the image. At container startup, `ModelBundle.load` computes the SHA-256 hash of the artifact and validates it against `metadata.json` before deserialization, ensuring zero-trust artifact integrity.
 
 ---
 
@@ -70,8 +70,8 @@ ACR_PASSWORD=$(az acr credential show --name $ACR_NAME --query "passwords[0].val
 ACR_LOGIN_SERVER=$(az acr show --name $ACR_NAME --query loginServer -o tsv)
 ```
 
-### Step 3.3: Deploy the Container App with Decoupled Health Probes
-Configure separate liveness (`/health`) and readiness (`/ready`) HTTP probes:
+### Step 3.3: Deploy the Container App with Health & Readiness Probes
+Configure separate liveness (`GET /health`) and readiness (`GET /ready`) HTTP probes. The service exposes port `8000` and mounts the model artifacts read-only:
 ```bash
 az containerapp create \
   --name $CONTAINER_APP_NAME \
@@ -88,6 +88,7 @@ az containerapp create \
   --min-replicas 1 \
   --max-replicas 5
 ```
+ACA automatically uses the container's `HEALTHCHECK` instruction (defined in `Dockerfile`, probing `http://localhost:8000/health` every 30s) as the liveness probe. Add an additional readiness probe targeting `GET /ready` through your ACA revision/probe configuration so traffic is only routed once `ModelBundle` has passed SHA-256 verification and is ready to score.
 
 ---
 
@@ -106,20 +107,20 @@ echo "Service live at: https://$APP_URL"
 ### Step 4.2: Health and Readiness Probes
 
 #### Liveness Probe (`GET /health`):
-Lightweight probe that verifies the server process is responsive (always returns 200 OK):
+Lightweight probe that verifies the server process is responsive and returns model metadata:
 ```bash
 curl -s -X GET "https://$APP_URL/health" | jq .
 ```
-Expected output:
+Expected output (unrounded floats, ISO-8601 timestamp):
 ```json
 {
   "status": "healthy",
   "algorithm": "RandomForestClassifier",
   "model_algorithm": "RandomForestClassifier",
-  "optimal_threshold": 0.36,
-  "holdout_roc_auc": 0.8436,
-  "holdout_pr_auc": 0.6442,
-  "model_timestamp": "2026-11-01T20:57:46Z",
+  "optimal_threshold": 0.1,
+  "holdout_roc_auc": 0.8435725541863649,
+  "holdout_pr_auc": 0.6442233618907703,
+  "model_timestamp": "2026-11-27T08:00:34.519657+00:00",
   "feature_count": 27
 }
 ```
@@ -134,16 +135,17 @@ Expected output:
 {
   "status": "ready",
   "algorithm": "RandomForestClassifier",
-  "optimal_threshold": 0.36
+  "optimal_threshold": 0.1
 }
 ```
 
 ### Step 4.3: Real-Time Scoring (`POST /predict`)
-Scores a complete raw CRM customer profile against the cost-optimal decision threshold:
+Scores a complete raw CRM customer profile against the cost-optimal decision threshold (`0.10`):
 ```bash
 curl -s -X POST "https://$APP_URL/predict" \
   -H "Content-Type: application/json" \
   -d '{
+    "CustomerID": "demo-high-risk-001",
     "Gender": "Female",
     "Senior Citizen": "No",
     "Partner": "No",
@@ -161,39 +163,68 @@ curl -s -X POST "https://$APP_URL/predict" \
     "Contract": "Month-to-month",
     "Paperless Billing": "Yes",
     "Payment Method": "Electronic check",
-    "Monthly Charges": 95.0,
-    "Total Charges": 190.0,
+    "Monthly Charges": 89.5,
+    "Total Charges": 179.0,
     "CLTV": 3200.0
   }' | jq .
 ```
+Expected response:
+```json
+{
+  "churn_probability": 0.89,
+  "churn_prediction": 1,
+  "risk_tier": "High",
+  "threshold_applied": 0.1,
+  "model_algorithm": "RandomForestClassifier"
+}
+```
 
 ### Step 4.4: Frontline Retention Triage (`POST /explain`)
-Returns parent SHAP attributions using the cached explainer:
+Returns parent SHAP attributions using the cached `TreeExplainer`:
 ```bash
 curl -s -X POST "https://$APP_URL/explain" \
   -H "Content-Type: application/json" \
   -d '{
-    "Gender": "Female",
-    "Senior Citizen": "No",
-    "Partner": "No",
-    "Dependents": "No",
-    "Tenure Months": 2.0,
-    "Phone Service": "Yes",
-    "Multiple Lines": "No",
-    "Internet Service": "Fiber optic",
-    "Online Security": "No",
-    "Online Backup": "No",
-    "Device Protection": "No",
-    "Tech Support": "No",
-    "Streaming TV": "Yes",
-    "Streaming Movies": "Yes",
-    "Contract": "Month-to-month",
-    "Paperless Billing": "Yes",
-    "Payment Method": "Electronic check",
-    "Monthly Charges": 95.0,
-    "Total Charges": 190.0,
-    "CLTV": 3200.0
+    "profile": {
+      "Gender": "Female",
+      "Senior Citizen": "No",
+      "Partner": "No",
+      "Dependents": "No",
+      "Tenure Months": 2.0,
+      "Phone Service": "Yes",
+      "Multiple Lines": "No",
+      "Internet Service": "Fiber optic",
+      "Online Security": "No",
+      "Online Backup": "No",
+      "Device Protection": "No",
+      "Tech Support": "No",
+      "Streaming TV": "Yes",
+      "Streaming Movies": "Yes",
+      "Contract": "Month-to-month",
+      "Paperless Billing": "Yes",
+      "Payment Method": "Electronic check",
+      "Monthly Charges": 89.5,
+      "Total Charges": 179.0,
+      "CLTV": 3200.0
+    }
   }' | jq .
+```
+Expected response shape:
+```json
+{
+  "churn_probability": 0.89,
+  "base_value": 0.265,
+  "risk_drivers": [
+    {"parent_feature": "Tenure Months", "shap_impact": 0.114},
+    {"parent_feature": "Contract", "shap_impact": 0.112}
+  ],
+  "protective_factors": [
+    {"parent_feature": "Multiple Lines", "shap_impact": -0.031}
+  ],
+  "top_risk_driver": "Tenure Months",
+  "top_protective_factor": "Multiple Lines",
+  "attribution_method": "exact"
+}
 ```
 
 ### Step 4.5: Interactive OpenAPI Documentation
@@ -213,6 +244,10 @@ docker compose up --build -d
 Test liveness:
 ```bash
 curl -s http://localhost:8000/health
+```
+Test readiness:
+```bash
+curl -s http://localhost:8000/ready
 ```
 Stop container:
 ```bash

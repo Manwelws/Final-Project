@@ -43,47 +43,62 @@
     - **Cost of False Negative ($C_{\text{FN}}$)**: **$200.00** (lost future lifetime value from an unaddressed churner).
     - **Cost of False Positive ($C_{\text{FP}}$)**: **$20.00** (cost of a targeted loyalty incentive or discount).
 * **Quantified Bottom-Line Impact**:
-  - Standard cutoff (`0.50`): Missing 172 churners $\to$ **$36,760** expected business loss.
-  - ChurnOps calibrated cutoff (`0.12`): Captures **93.05% of churners** $\to$ **$14,900** expected loss (**$21,860 net savings, 59.5% financial loss reduction**).
+  - Standard cutoff (`0.50`): Missing 169 churners $\to$ **$36,100** expected business loss.
+  - ChurnOps calibrated cutoff (`0.10`): Captures **94.12% of churners** $\to$ **$14,900** expected loss (**$21,200 net savings, 58.7% financial loss reduction**).
 * **Speaker Script**:
-  > *"In telecommunications, letting an at-risk customer leave costs ten times more than giving them a retention incentive. If we use a naive 0.50 threshold, we miss almost half of our churners, resulting in over $36,000 in lost customer lifetime value across our holdout test set alone. By embedding an empirical Cost-Utility loss function into our pipeline, we proved mathematically that a cutoff of 0.12 maximizes return on investment, reducing business loss by nearly 60%."*
+  > *"In telecommunications, letting an at-risk customer leave costs ten times more than giving them a retention incentive. If we use a naive 0.50 threshold, we miss over half of our churners, resulting in over $36,000 in lost customer lifetime value across our holdout test set alone. By embedding an empirical Cost-Utility loss function into our pipeline, we proved mathematically that a cutoff of 0.10 maximizes return on investment, reducing business loss by nearly 59%."*
 
 ---
 
 ### Slide 3: Milestone 1 — Data Collection, Cleaning & Exploration
 * **Dataset Characteristics**:
-  - Telco Customer Churn: 7,043 customer accounts across 33 initial dimensions.
+  - Telco Customer Churn: 7,043 customer accounts across 33 initial dimensions (source Excel `.xlsx`).
   - Target: Binary Churn Value (5,174 retained / 1,869 churned; ~26.5% base churn rate).
 * **Preprocessing Engineering Pipeline**:
   - **Null Handling**: Handled 11 blank spaces in `Total Charges` representing brand-new zero-tenure customers (imputed cleanly to `0.0`).
-  - **Feature Normalization**: Robust scaling of numeric continuous attributes (`Tenure Months`, `Monthly Charges`, `Total Charges`).
+  - **Continuous Features**: Left **unscaled** — continuous features in `X_features.csv` are not robust-scaled; tree ensembles handle raw scales natively.
   - **Categorical Encoding**: One-hot encoding yielding a strictly numeric, NaN-free $7,043 \times 27$ feature matrix.
   - **Zero Synthetic Distortion**: Native algorithmic class weighting chosen over SMOTE to prevent synthetic sample distortion in one-hot spaces.
 * **Speaker Script**:
-  > *"In Milestone 1, we sanitized the dataset into an authoritative 7,043 by 27 matrix. All decisions were strictly documented with explicit trade-off rationales. Crucially, we avoided SMOTE to protect against generating artificial points in discrete one-hot categorical spaces, relying instead on algorithmic sample weighting during model optimization."*
+  > *"In Milestone 1, we sanitized the dataset into an authoritative 7,043 by 27 matrix. All decisions were strictly documented with explicit trade-off rationales. Crucially, we avoided SMOTE to protect against generating artificial points in discrete one-hot categorical spaces, relying instead on algorithmic sample weighting during model optimization. Continuous features were deliberately left unscaled since gradient-boosted trees are scale-invariant."*
 
 ---
 
 ### Slide 4: Milestone 2 — Model Benchmarking & Multi-Algorithm Exploration
 * **Comprehensive Model Evaluation (5-Fold Stratified CV)**:
-  - **LightGBM** (Rank 1): ROC-AUC `0.8528 ± 0.0104`, PR-AUC `0.6651 ± 0.0189`
-  - **Stacking Ensemble** (LightGBM + XGBoost + Logistic Regression Meta-Learner): ROC-AUC `0.8491 ± 0.0112`
-  - **Voting Ensemble** (Soft voting): ROC-AUC `0.8485 ± 0.0109`
-  - **XGBoost**: ROC-AUC `0.8447 ± 0.0121`
-  - **Random Forest**: ROC-AUC `0.8415 ± 0.0128`
-  - **Bagged Logistic Regression**: ROC-AUC `0.8430 ± 0.0115`
-  - **Logistic Regression Baseline**: ROC-AUC `0.8410 ± 0.0118`
-* **Model Selection Rational**:
-  - LightGBM delivers top-tier discriminatory power, superior native NaN/categorical handling, fastest inference latency (<1.5 ms), and clean TreeSHAP compatibility.
+  | Rank | Model Architecture | Weighting | CV ROC-AUC (mean ± std) | CV PR-AUC (mean ± std) |
+  |:---:|---|---|:---:|:---:|
+  | 1 | Stacking Ensemble (Tree + Linear → LR) | Unweighted | 0.8629 ± 0.0117 | 0.6842 ± 0.0226 |
+  | 2 | Stacking Ensemble (Tree + Linear → LR) | Balanced | 0.8621 ± 0.0124 | 0.6834 ± 0.0239 |
+  | 3 | Soft Voting Ensemble (Tree + Linear) | Unweighted | 0.8615 ± 0.0108 | 0.6790 ± 0.0258 |
+  | 4 | Soft Voting Ensemble (Tree + Linear) | Balanced | 0.8611 ± 0.0121 | 0.6782 ± 0.0265 |
+  | 5 | Bagged Logistic Regression | Unweighted | 0.8591 ± 0.0125 | 0.6802 ± 0.0197 |
+  | 6 | Bagged Logistic Regression | Balanced | 0.8590 ± 0.0125 | 0.6794 ± 0.0202 |
+  | 7 | Logistic Regression (Scaled) | Unweighted | 0.8589 ± 0.0126 | 0.6796 ± 0.0200 |
+  | 8 | Logistic Regression (Scaled) | Balanced | 0.8588 ± 0.0125 | 0.6786 ± 0.0208 |
+  | 9 | LightGBM | Balanced | 0.8528 ± 0.0104 | 0.6668 ± 0.0283 |
+  | 10 | LightGBM | Native Unweighted | 0.8517 ± 0.0083 | 0.6680 ± 0.0280 |
+  | 11 | MLP Neural Network (Scaled) | Balanced | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+  | 12 | MLP Neural Network (Scaled) | Native Unweighted | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+  | 13 | Random Forest | Balanced | 0.8482 ± 0.0114 | 0.6450 ± 0.0328 |
+  | 14 | Random Forest | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 |
+  | 15 | XGBoost | Native Unweighted | 0.8382 ± 0.0120 | 0.6401 ± 0.0298 |
+  | 16 | XGBoost | Balanced | 0.8379 ± 0.0093 | 0.6431 ± 0.0249 |
+  | 17 | K-Nearest Neighbors (Scaled) | Native Unweighted | 0.8329 ± 0.0088 | 0.5878 ± 0.0230 |
+
+* **Model Selection Rationale**:
+  - The stacking ensemble delivers the top cross-validated ROC-AUC (0.8629), but the production artifact is a `RandomForestClassifier` (ROC-AUC 0.8474 unweighted) chosen for its strong calibration (Brier 0.1373), exact TreeSHAP compatibility, and low-latency inference required for sub-10ms real-time API scoring. LightGBM follows closely at 0.8528 (balanced).
 * **Speaker Script**:
-  > *"We benchmarked seven distinct algorithm architectures using 5-fold stratified cross-validation. While ensemble stacking and voting models delivered robust competitive scores, LightGBM emerged as the champion model with a cross-validated ROC-AUC of 0.8528 and the lowest latency profile required for sub-10ms real-time API scoring."*
+  > *"We benchmarked seventeen candidate model configurations using 5-fold stratified cross-validation. While the stacking ensemble led on pure discrimination, we deployed a Random Forest calibrated to a 0.10 cost-optimal threshold, balancing discriminatory power with calibrated probabilities and mathematically exact TreeSHAP explanations for our real-time explanation endpoint."*
 
 ---
 
 ### Slide 5: Milestone 2 — Bayesian Hyperparameter Tuning & MLflow Tracking
 * **Optuna Bayesian Optimization**:
   - Utilized Tree-structured Parzen Estimators (`TPESampler`) with `MedianPruner` across 50 trials.
-  - Tuned parameters: `learning_rate` [0.01, 0.20], `n_estimators` [50, 400], `num_leaves` [15, 127], `min_child_samples` [10, 60], `subsample` [0.6, 1.0], `colsample_bytree` [0.6, 1.0].
+  - Tuned parameters: `learning_rate` [0.01, 0.20], `n_estimators` [50, 300], `num_leaves` [15, 63].
+  - **No `min_child_samples`** was tuned.
+  - MLflow logging limited to **params, tags, and metrics only** — no artifact serialization inside trials.
 * **MLflow Tracking Hub Integration**:
   - Centralized SQLite backend (`mlflow.db`) tracking every run trial, parameter combinations, ROC-AUC, PR-AUC, and serialized model artifacts.
   - Full reproducibility and lineage traceability from training to deployment.
@@ -94,15 +109,16 @@
 
 ### Slide 6: Milestone 2 — Holdout Evaluation & Cost-Utility Threshold Optimization
 * **Holdout Set Performance (1,409 Unseen Customers)**:
-  - **ROC-AUC**: `0.8390` | **PR-AUC**: `0.6276` | **Brier Calibration Score**: `0.1392` (<0.15 indicates exceptional probability calibration).
+  - **ROC-AUC**: `0.8436` | **PR-AUC**: `0.6442` | **Brier Calibration Score**: `0.1373` (<0.15 indicates exceptional probability calibration).
+  - **Train / Validation / Holdout**: 4,929 / 705 / 1,409 (70/10/20 stratified); model refit on train+validation (80%), threshold calibrated leak-free on the 10% validation split.
 * **Threshold Comparison**:
   | Strategy | Cutoff | Precision | Recall | FN | FP | Expected Financial Loss |
   |---|---|---|---|---|---|---|
-  | **Default Baseline** | `0.50` | 63.1% | 54.0% | 172 | 118 | **$36,760** |
-  | **Max F1** | `0.38` | 58.1% | 69.3% | 115 | 187 | **$26,740** |
-  | **Cost-Optimal (ChurnOps)** | **`0.12`** | 41.8% | **93.0%** | **26** | 485 | **$14,900 (-59.5%)** |
+  | **Default Baseline** | `0.50` | 0.641 | 0.548 | 169 | 115 | **$36,100** |
+  | **Max F1** | `0.43` | 0.608 | 0.650 | 131 | 157 | **$29,340** |
+  | **Cost-Optimal (ChurnOps)** | **`0.10`** | 0.401 | **0.941** | **22** | 525 | **$14,900 (-58.7%)** |
 * **Speaker Script**:
-  > *"When evaluated on our 20% holdout test set, the model achieved a Brier score of 0.139, confirming that our predicted probabilities reflect genuine risk. By dropping the decision threshold from 0.50 to 0.12, we captured 146 additional churning customers, slashing false negatives from 172 down to 26 and saving the enterprise $21,860."*
+  > *"When evaluated on our 20% holdout test set, the model achieved a Brier score of 0.137, confirming that our predicted probabilities reflect genuine risk. By dropping the decision threshold from 0.50 to 0.10, we captured 147 additional churning customers, slashing false negatives from 169 down to 22 and saving the enterprise $21,200."*
 
 ---
 
@@ -128,12 +144,16 @@
 * **ChurnOps Closed-Loop Simulator (`simulate_retraining.py`)**:
   - Simulates 8 chronological weekly batches under live conditions.
   - **Weeks 1–4**: Baseline steady-state operation.
-  - **Weeks 5–8**: Synthetic covariate drift (charges $\times 1.25$, tenure $\times 0.70$) and concept drift (30% label flip on high charges).
+  - **Weeks 5–8**: Synthetic covariate drift (charges ×1.25, tenure ×0.70) and concept drift (30% label flip on high charges).
 * **Dual Monitoring Triggers**:
-  1. **Unsupervised Drift**: Population Stability Index (PSI) computed on streaming features ($PSI > 0.25 \to$ Significant Shift).
-  2. **Supervised Performance Decay**: Rolling live 2-week ROC-AUC decay ($AUC_{\text{recent}} < AUC_{\text{best}} - 0.05$).
+  1. **Unsupervised Drift**: Population Stability Index (PSI) computed on streaming features (`PSI >= 0.25` → Significant Shift).
+  2. **Supervised Performance Decay**: Rolling live 2-week ROC-AUC decay (`AUC_recent < AUC_best - 0.05`, strict).
+* **Week 5 Drift Attribution**:
+  - `psi_max` 4.3499 driven by **`Tenure Months`** (not `Monthly Charges`); `psi_mean` 0.2288.
+  - Retraining triggers at **Week 3** (initial warm-up), **Week 5**, and **Week 7** under performance decay.
+  - **Never-retrain baseline** holds flat at **0.8363 AUC** on static reference.
 * **Speaker Script**:
-  > *"In ADR 0001, we replaced toy simulator equations with our actual production model. We simulated an 8-week production lifecycle with a realistic 2-week label delay. When covariate and concept drift were injected in week 5, our unsupervised PSI jumped from 0.002 to 0.23, and our rolling performance decay detector automatically triggered retraining cycles at weeks 3, 5, and 7, preventing model obsolescence."*
+  > *"In ADR 0001, we replaced toy simulator equations with our actual production model. We simulated an 8-week production lifecycle with a realistic 2-week label delay. When covariate and concept drift were injected in week 5, our unsupervised PSI jumped, driven by Tenure Months, and our rolling performance decay detector automatically triggered retraining cycles at weeks 3, 5, and 7, preventing model obsolescence."*
 
 ---
 
@@ -144,7 +164,8 @@
   $$w_i = 0.85^{\text{weeks\_old}}$$
   - Recent live data receives full weight ($w=1.0$), while older historical batches decay smoothly.
 * **Simulation Verification**:
-  - Model adapted rapidly to flipped labels, lifting live recent AUC back up to **1.000** while maintaining reference generalization at **0.843**.
+  - Model adapted rapidly to flipped labels, lifting live recent AUC back up while maintaining reference generalization.
+  - Week 5: recent AUC 0.8630; Week 7: recent AUC 0.8377; best AUC 0.9702 (Week 3).
 * **Speaker Script**:
   > *"When retraining, we apply exponential sample decay with a factor of 0.85. This ensures the model prioritizes newly adapted customer behaviors while maintaining stability against overfitting, creating an autonomous self-healing machine learning lifecycle."*
 
@@ -152,9 +173,9 @@
 
 ### Slide 10: Milestone 3 — Production Serving, FastAPI & Container Architecture
 * **FastAPI Microservice (`src/final_project/serving/`)**:
-  - `GET /health` (Shallow liveness probe).
-  - `GET /ready` (Deep readiness probe and model bundle verification).
-  - `POST /predict` (Single customer real-time inference with risk score and triage tier: Low, Moderate, High, Severe).
+  - `GET /health` (Shallow liveness probe; returns model metadata).
+  - `GET /ready` (Deep readiness probe; verifies SHA-256 artifact integrity and bundle readiness).
+  - `POST /predict` (Single customer real-time inference with risk score and triage tier: **Low, Medium, High**).
   - `POST /predict/batch` (High-throughput portfolio scoring).
   - `POST /explain` (Real-time customer-level SHAP attributions with parent group clustering).
 * **Dual Schema Architecture**:
@@ -162,18 +183,18 @@
   - Preprocessed numeric schema for internal batch workloads.
 * **Docker Deployment**:
   - Multi-stage build (Python 3.14-slim, non-root user `appuser`, health probes).
-  - Orchestrated via `docker-compose.yml` with port 8000 exposed.
+  - Orchestrated via `docker-compose.yml` with port 8000 exposed; single `churn-api` service, models mounted read-only (`./models:/app/models:ro`), `appuser` UID/GID `10001`.
 * **Speaker Script**:
-  > *"For deployment, we packaged the system into a high-performance FastAPI microservice validated with Pydantic v2. It exposes single, batch, and SHAP explanation endpoints. The application is containerized with a hardened multi-stage Dockerfile adhering to least-privilege security principles and automated health probes."*
+  > *"For deployment, we packaged the system into a high-performance FastAPI microservice validated with Pydantic v2. It exposes health, readiness, single, batch, and SHAP explanation endpoints. The application is containerized with a hardened multi-stage Dockerfile adhering to least-privilege security principles and automated health probes."*
 
 ---
 
 ### Slide 11: Milestone 4 — Interactive Streamlit Dashboard Walkthrough
 * **Executive & Operational 5-Page Application Shell**:
   1. **Page 1: Executive KPI Overview**: Business portfolio risk distribution, projected revenue at risk, cost-utility ROI savings.
-  2. **Page 2: Model Diagnostics & Evaluation**: Comparative ROC & PR curves, calibration diagrams, confusion matrix at optimal cutoff `0.12`.
-  3. **Page 3: Real-Time Retention Triage Simulator**: Customer risk profile explorer, interactive feature what-if adjuster (e.g. converting month-to-month to 1-year contract), and real-time waterfall explainability.
-  4. **Page 4: Drift Monitor & PSI Heatmap**: Weekly PSI drift timeline, feature shift distribution, and automated retraining event log.
+  2. **Page 2: Model Diagnostics & Evaluation**: Comparative ROC & PR curves, calibration diagrams, confusion matrix at optimal cutoff `0.10`.
+  3. **Page 3: Drift Monitor & PSI Heatmap**: Weekly PSI drift timeline, feature shift distribution, and automated retraining event log.
+  4. **Page 4: Real-Time Retention Triage Simulator**: Customer risk profile explorer, interactive feature what-if adjuster (e.g. converting month-to-month to 1-year contract), and real-time waterfall explainability.
   5. **Page 5: MLflow Experiment Hub**: Live hyperparameter scatter plots, run comparisons, and model registry artifacts.
 * **Speaker Script**:
   > *"Our stakeholder dashboard is built with Streamlit and styled with a glassmorphism design system. It caters to both executives tracking portfolio revenue at risk and frontline retention agents conducting what-if simulations to save individual customers."*
@@ -182,15 +203,15 @@
 
 ### Slide 12: Live Demonstration Sequence
 * **Step 1: API Scoring & Explanation (`/predict` & `/explain`)**
-  - Demonstrate sending a high-risk customer payload via cURL/Swagger UI.
-  - Verify response time (<15 ms), risk probability, triage tier (`SEVERE`), and top negative SHAP factors (Month-to-month, Fiber optic, No tech support).
+  - Demonstrate sending the "High Risk New Customer" preset via cURL/Swagger UI.
+  - Verify response time (<15 ms), risk probability (**0.89**), triage tier (**High**), and top negative SHAP factors (Tenure Months, Month-to-month contract, Fiber optic, No tech support).
 * **Step 2: Streamlit Retention Triage What-If Analysis**
-  - Load customer preset "High Risk - Fiber Optic Tech".
-  - Demonstrate changing Contract from "Month-to-month" to "Two year" $\to$ Risk score drops from 84% down to 22% (Instant retention strategy validation).
+  - Load customer preset **"High Risk New Customer"** (Tenure 2 months, Month-to-month, Fiber optic, Electronic check, $89.50/month).
+  - Demonstrate changing Contract from "Month-to-month" to "Two year" → Risk score drops from **0.89 (High)** to **0.37 (Medium)** (instant retention strategy validation).
 * **Step 3: Continuous Retraining Verification**
-  - Display the drift timeline in Page 4 showing the week 5 PSI jump and retraining triggers.
+  - Display the drift timeline in Page 3 showing the week 5 PSI jump (driven by Tenure Months) and retraining triggers at weeks 3, 5, and 7.
 * **Speaker Script**:
-  > *"During our live demo, we show how an agent enters a high-risk customer profile. The model flags them as SEVERE risk. The agent tests an intervention: offering a two-year contract discount. Immediately, the API calculates a risk reduction from 84% to 22%, validating the exact business action required to retain the account."*
+  > *"During our live demo, we show how an agent enters a high-risk customer profile. The model flags them as High risk with an 89% churn probability. The agent tests an intervention: offering a two-year contract discount. Immediately, the API recalculates risk from 0.89 down to 0.37, moving the customer from High to Medium tier, validating the exact business action required to retain the account."*
 
 ---
 
@@ -208,17 +229,17 @@
 
 ## 🎯 Defense Q&A: Anticipated Evaluator Questions & Model Answers
 
-### Q1: Why did you choose a decision threshold of 0.12 instead of 0.50?
+### Q1: Why did you choose a decision threshold of 0.10 instead of 0.50?
 > **Answer**:  
-> *"In customer churn, the business cost of a False Negative ($C_{\text{FN}}=\$200$, losing a customer's lifetime value) is ten times higher than the cost of a False Positive ($C_{\text{FP}}=\$20$, offering a retention discount to someone who wasn't going to leave). If we use a standard 0.50 cutoff, the model is penalized symmetrically, resulting in 172 missed churners and $36,760 in financial loss on our holdout set. By minimizing the total empirical loss function $\text{Loss} = 200 \times \text{FN} + 20 \times \text{FP}$, the optimal cutoff shifts mathematically to 0.12. This captures 93.05% of all churning customers and yields a net business savings of $21,860."*
+> *"In customer churn, the business cost of a False Negative ($C_{\text{FN}}=\$200$, losing a customer's lifetime value) is ten times higher than the cost of a False Positive ($C_{\text{FP}}=\$20$, offering a retention discount to someone who wasn't going to leave). If we use a standard 0.50 cutoff, the model is penalized symmetrically, resulting in 169 missed churners and $36,100 in financial loss on our holdout set. By minimizing the total empirical loss function $\text{Loss} = 200 \times \text{FN} + 20 \times \text{FP}$, the optimal cutoff shifts mathematically to 0.10. This captures 94.12% of all churning customers and yields a net business savings of $21,200."*
 
-### Q2: Why did you select LightGBM over complex deep learning or neural networks?
+### Q2: Why did you select a Random Forest over the higher-scoring stacking ensemble or deep learning?
 > **Answer**:  
-> *"For tabular customer data with 7,043 rows and discrete categorical features, gradient boosted decision trees consistently outperform deep neural architectures in both predictive accuracy and calibration, without the risk of extreme overfitting. LightGBM achieved the top cross-validated ROC-AUC of 0.8528, executed inference in under 2 milliseconds, and provides native, mathematically exact TreeSHAP attributions, which are essential for our real-time explanation endpoint."*
+> *"For tabular customer data with 7,043 rows and discrete categorical features, gradient boosted decision trees and random forests consistently outperform deep neural architectures in both predictive accuracy and calibration, without the risk of extreme overfitting. While the stacking ensemble led on pure cross-validated ROC-AUC (0.8629), we deployed a Random Forest (0.8474) because it offers superior probability calibration (Brier 0.1373), mathematically exact TreeSHAP attributions essential for our real-time explanation endpoint, and sub-10ms inference latency."*
 
 ### Q3: How do you handle the 2-week label delay during automated retraining?
 > **Answer**:  
-> *"In telecommunications, whether a customer has truly churned cannot be determined immediately; a billing cycle grace period is required. Our simulator strictly mirrors this reality: at week $N$, the pipeline only receives ground-truth labels for week $N-2$. During weeks $N-1$ and $N$, the system operates unsupervised, tracking drift via the Population Stability Index (PSI). Once labels arrive at week $N+2$, performance decay is evaluated on recent labeled batches, triggering retraining only when statistical degradation is confirmed."*
+> *"In telecommunications, whether a customer has truly churned cannot be determined immediately; a billing cycle grace period is required. Our simulator strictly mirrors this reality: at week $N$, the pipeline only receives ground-truth labels for week $N-2$. During weeks $N-1$ and $N$, the system operates unsupervised, tracking drift via the Population Stability Index (PSI). Once labels arrive at week $N+2$, performance decay is evaluated on recent labeled batches, triggering retraining only when statistical degradation is confirmed (rolling AUC strictly more than 0.05 below the best)."*
 
 ### Q4: Why did you group SHAP features into parent categories?
 > **Answer**:  
@@ -226,15 +247,16 @@
 
 ### Q5: How is data drift handled in production?
 > **Answer**:  
-> *"We utilize a dual-trigger architecture. First, unsupervised Population Stability Index (PSI) monitors streaming feature distributions against a reference baseline without needing labels. If PSI exceeds 0.25, a drift alert is logged. Second, as delayed labels arrive, rolling live ROC-AUC is measured against the best historical performance. If AUC drops by more than 0.05, automated retraining is triggered using exponential sample decay ($0.85^{\text{weeks\_old}}$) so the model prioritizes newly adapted customer patterns while retaining core historical relationships."*
+> *"We utilize a dual-trigger architecture. First, unsupervised Population Stability Index (PSI) monitors streaming feature distributions against a reference baseline without needing labels. If PSI >= 0.25, a drift alert is logged (at week 5, psi_max 4.3499 driven by Tenure Months). Second, as delayed labels arrive, rolling live ROC-AUC is measured against the best historical performance. If AUC drops by strictly more than 0.05 (e.g. week 5 recent AUC 0.8630 < best 0.9702 - 0.05), automated retraining is triggered using exponential sample decay ($0.85^{\text{weeks\_old}}$) so the model prioritizes newly adapted customer patterns while retaining core historical relationships."*
 
 ---
 
 ## 🛠️ Verification Checklist for Presentation Day
 
-- [x] Test suite passing: `uv run pytest` (75/75 passing).
+- [x] Test suite passing: `uv run pytest -q` (**166/166 passing**).
 - [x] Retraining simulator operational: `uv run python notebooks/simulate_retraining.py`.
 - [x] Streamlit dashboard operational: `uv run streamlit run src/final_project/dashboard/app.py`.
 - [x] FastAPI microservice operational: `uv run uvicorn final_project.serving.api:app --reload`.
 - [x] Docker build verified: `docker compose build`.
 - [x] Evaluation report and figures verified in `reports/` and `reports/figures/`.
+- [x] All five API routes verified: `/health`, `/ready`, `/predict`, `/predict/batch`, `/explain`.
