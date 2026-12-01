@@ -39,7 +39,7 @@ Retraining triggers at weeks 3 (`initial training`), 5 (`performance decay: rece
 - `README.md` — operations, architecture, and API documentation
 
 ## Conventions
-- **Never commit directly to master**: Always create a feature/ticket branch (e.g. `feat/issue-<n>`), commit to that branch, push, and open a Pull Request.
+- **Do not commit or push directly to `master` unless gated checks pass**: By default, create a feature/ticket branch (e.g. `feat/issue-<n>`), commit, push, and open a Pull Request. Direct commits/pushes to `master` are allowed **only after** running `/code-review`, confirming all tests pass (`uv run ruff check .` and `uv run pytest -q`), and resolving all review findings and issues (asking the user if required).
 - Paths in code are relative to project root (e.g. `data/processed/X_features.csv`).
 - Architectural and simulation decisions are documented inline in `src/final_project/simulation.py` (`DECISION` / `ALTERNATIVES CONSIDERED` / `WHY NOT PICKED` blocks) and in `docs/adr/`.
 
