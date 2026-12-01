@@ -78,7 +78,7 @@
   | 8 | Logistic Regression (Scaled) | Balanced | 0.8588 ± 0.0125 | 0.6786 ± 0.0208 |
   | 9 | LightGBM | Balanced | 0.8528 ± 0.0104 | 0.6668 ± 0.0283 |
   | 10 | LightGBM | Native Unweighted | 0.8517 ± 0.0083 | 0.6680 ± 0.0280 |
-  | 11 | MLP Neural Network (Scaled) | Unweighted (`MLPClassifier` ignores `class_weight`) | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+  | 11 | MLP Neural Network (Scaled) | Unweighted (`MLPClassifier` lacks `class_weight`) | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
   | 12 | MLP Neural Network (Scaled) | Native Unweighted | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
   | 13 | Random Forest | Balanced | 0.8482 ± 0.0114 | 0.6450 ± 0.0328 |
   | 14 | Random Forest | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 |
@@ -100,7 +100,7 @@
   - **No `min_child_samples`** was tuned.
   - MLflow logging limited to **params, tags, and metrics only** — no artifact serialization inside trials.
 * **MLflow Tracking Hub Integration**:
-  - Centralized SQLite backend (`mlflow.db`) tracking every run trial, parameter combinations, tags, and cross-validated ROC-AUC / PR-AUC metrics.
+  - Centralized SQLite backend (`mlflow.db`) tracking every nested run, parameter combinations, tags, and cross-validated ROC-AUC / PR-AUC metrics.
   - Full reproducibility and lineage traceability from training to deployment.
 * **Speaker Script**:
   > *"To extract maximum performance without manual guessing, we executed Bayesian optimization using Optuna. Every hyperparameter combination, pruning step, and resulting metric was logged to our MLflow tracking repository, providing a complete audit trail for compliance and model governance."*

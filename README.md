@@ -236,6 +236,7 @@ sequenceDiagram
     participant TUNER as Optuna Tuner (final_project.tuning)
     participant MLF as MLflow Store (sqlite:///mlflow.db)
     participant EV as Evaluator (final_project.evaluation)
+    participant SHAP as Explainer (final_project.explainability)
     participant REG as ModelRegistry (final_project.registry)
 
     DS->>DL: 1. load_and_split_data(features_path, target_path, test_size=0.20, val_size=0.10)
@@ -255,11 +256,11 @@ sequenceDiagram
         end
         TUNER-->>TP: TuningResult(best_model, best_algorithm, best_roc_auc)
         TP->>EV: 3. optimize_threshold(y_val, y_val_probs) + refit on train+val (5,634)
-        TP->>REG: 4. ModelBundle.save("models") (model.joblib + metadata.json SHA-256)
+        TP->>REG: 4. joblib.dump + compute_sha256 + ModelMetadata.save("models/metadata.json")
         DS->>EV: 5. run_evaluation(data_dir, model_path, metadata_path, report_dir)
-        EV-->>DS: EvaluationSummary (Cutoff 0.10: Loss $14,900 vs $36,100 -> $21,200 savings)
-        DS->>EV: 6. run_explanation(data_dir, model_path, output_dir="reports/figures")
-        EV-->>DS: evaluation_report.md & diagnostic/SHAP figures saved to reports/
+        EV-->>DS: EvaluationSummary + evaluation_report.md & diagnostic plots (Cutoff 0.10: $21,200 savings)
+        DS->>SHAP: 6. run_explanation(data_dir, model_path, output_dir="reports/figures")
+        SHAP-->>DS: SHAP plots saved to reports/figures/
     end
 ```
 
@@ -320,8 +321,8 @@ classDiagram
         +compute_metrics_at_threshold(y_true, y_probs, threshold, cost_fn, cost_fp) ThresholdMetrics
         +optimize_threshold(y_true, y_probs, cost_fn, cost_fp) OptimizationResult
         +run_evaluation(data_dir, model_path, metadata_path, report_dir) EvaluationSummary
-        +render_evaluation_plots(y_true, y_probs, opt_res, output_dir) list[Path]
-        +generate_evaluation_report(eval_report, output_path) Path
+        +render_evaluation_plots(y_true, y_probs, opt_result, roc_auc, pr_auc, brier_score, figures_dir) list[str]
+        +generate_evaluation_report(summary_data, opt_result, report_file) None
     }
 
     class SHAPExplainer {
@@ -531,7 +532,7 @@ All candidate model families were benchmarked across **5-Fold Stratified Cross-V
 | 8 | Logistic Regression (Scaled) | Balanced | 0.8588 ± 0.0125 | 0.6786 ± 0.0208 |
 | 9 | LightGBM | Balanced (`scale_pos_weight`) | 0.8528 ± 0.0104 | 0.6668 ± 0.0283 |
 | 10 | LightGBM | Native Unweighted | 0.8517 ± 0.0083 | 0.6680 ± 0.0280 |
-| 11 | MLP Neural Network (Scaled) | Unweighted (`MLPClassifier` ignores `class_weight`) | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+| 11 | MLP Neural Network (Scaled) | Unweighted (`MLPClassifier` lacks `class_weight`) | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
 | 12 | MLP Neural Network (Scaled) | Native Unweighted | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
 | 13 | Random Forest | Balanced (`class_weight`) | 0.8482 ± 0.0114 | 0.6450 ± 0.0328 |
 | 14 | Random Forest | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 |
