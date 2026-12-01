@@ -102,10 +102,10 @@ def strip_fenced_code_blocks(text: str) -> str:
 
 def slugify_github_heading(heading_text: str) -> str:
     """Convert a markdown heading to a GitHub-style anchor slug."""
-    # Unwrap markdown links [label](url) -> label and remove inline formatting markers.
+    # Unwrap markdown links [label](url) -> label and strip inline code/emphasis markers.
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading_text)
-    cleaned = cleaned.replace("`", "").replace("*", "").replace("_", "").strip().lower()
-    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    cleaned = cleaned.replace("`", "").replace("*", "").lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned).strip()
     return cleaned.replace(" ", "-")
 
 
@@ -281,78 +281,76 @@ def _extract_section(text: str, heading_prefix: str) -> str:
     return "\n".join(lines[start_idx:end_idx])
 
 
-def _extract_pyproject_dependencies() -> tuple[set[str], set[str]]:
+def _extract_pyproject_info() -> tuple[set[str], set[str]]:
+    """Return (core_dependency_names, console_script_names) from pyproject.toml."""
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    deps = set()
-    for spec in data["project"]["dependencies"]:
-        pkg = re.split(r"[<>=!~;\[\s]", spec.strip(), maxsplit=1)[0]
-        deps.add(pkg)
+    deps = {
+        re.split(r"[<>=!~;\[\s]", spec.strip(), maxsplit=1)[0]
+        for spec in data["project"]["dependencies"]
+    }
     scripts = set(data["project"]["scripts"].keys())
     return deps, scripts
 
 
 def validate_cli_and_api_doc_parity(
     *,
-    arch_text: str | None = None,
-    readme_text: str | None = None,
-    pres_text: str | None = None,
-    agents_text: str | None = None,
     cli_subcommands: set[str] | None = None,
     api_routes: set[tuple[str, str]] | None = None,
 ) -> list[str]:
-    """Check CLI subcommands, API routes, and dependencies match living docs."""
+    """Check CLI subcommands, API routes, scripts, and dependencies match living docs."""
     errors: list[str] = []
-    arch_text = arch_text if arch_text is not None else (REPO_ROOT / "docs/architecture.md").read_text(encoding="utf-8")
-    readme_text = readme_text if readme_text is not None else (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    pres_text = pres_text if pres_text is not None else (REPO_ROOT / "docs/presentation.md").read_text(encoding="utf-8")
-    agents_text = agents_text if agents_text is not None else (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    arch_text = (REPO_ROOT / "docs/architecture.md").read_text(encoding="utf-8")
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    pres_text = (REPO_ROOT / "docs/presentation.md").read_text(encoding="utf-8")
+    azure_text = (REPO_ROOT / "docs/deployment/azure.md").read_text(encoding="utf-8")
+    agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
     # 1. CLI subcommands parity
     live_subcommands = cli_subcommands if cli_subcommands is not None else _extract_cli_subcommands()
-    arch_cli_sec = _extract_section(arch_text, "## 4. CLI Entrypoints")
-    arch_cli_cmds = set(re.findall(r"^\|\s*`([a-z0-9_-]+)`\s*\|", arch_cli_sec, re.MULTILINE))
-    if arch_cli_cmds != live_subcommands:
-        errors.append(
-            f"docs/architecture.md CLI table {sorted(arch_cli_cmds)} != cli.py {sorted(live_subcommands)}"
-        )
-
-    readme_cli_sec = _extract_section(readme_text, "## 💻 CLI Command Reference")
-    readme_cli_cmds = set(re.findall(r"\buv run churn ([a-z0-9_-]+)\b", readme_cli_sec))
-    if readme_cli_cmds != live_subcommands:
-        errors.append(
-            f"README.md CLI section {sorted(readme_cli_cmds)} != cli.py {sorted(live_subcommands)}"
-        )
+    cli_sections = (
+        ("docs/architecture.md", "## 4. CLI Entrypoints", r"^\|\s*`([a-z0-9_-]+)`\s*\|"),
+        ("README.md", "## 💻 CLI Command Reference", r"\buv run churn ([a-z0-9_-]+)\b"),
+    )
+    for doc_name, heading, pattern in cli_sections:
+        source_text = arch_text if doc_name == "docs/architecture.md" else readme_text
+        documented = set(re.findall(pattern, _extract_section(source_text, heading), re.MULTILINE))
+        if documented != live_subcommands:
+            errors.append(
+                f"{doc_name} CLI commands {sorted(documented)} != cli.py {sorted(live_subcommands)}"
+            )
 
     # 2. FastAPI routes parity
     live_routes = api_routes if api_routes is not None else _extract_api_routes()
-    arch_api_sec = _extract_section(arch_text, "## 5. FastAPI Serving Contract")
-    arch_api_routes = set(
-        re.findall(r"^\|\s*`(GET|POST|PUT|DELETE|PATCH)\s+(/[^`]+)`\s*\|", arch_api_sec, re.MULTILINE)
-    )
-    if arch_api_routes != live_routes:
-        errors.append(
-            f"docs/architecture.md API table {sorted(arch_api_routes)} != serving/api.py {sorted(live_routes)}"
-        )
-
-    readme_api_sec = _extract_section(readme_text, "## 🌐 REST API Endpoints")
-    readme_api_routes = set(
-        re.findall(
+    route_sections = (
+        (
+            "docs/architecture.md",
+            "## 5. FastAPI Serving Contract",
+            r"^\|\s*`(GET|POST|PUT|DELETE|PATCH)\s+(/[^`]+)`\s*\|",
+        ),
+        (
+            "README.md",
+            "## 🌐 REST API Endpoints",
             r"^\|\s*`(GET|POST|PUT|DELETE|PATCH)`\s*\|\s*`(/[^`]+)`\s*\|",
-            readme_api_sec,
-            re.MULTILINE,
-        )
+        ),
     )
-    if readme_api_routes != live_routes:
-        errors.append(
-            f"README.md API table {sorted(readme_api_routes)} != serving/api.py {sorted(live_routes)}"
-        )
+    for doc_name, heading, pattern in route_sections:
+        source_text = arch_text if doc_name == "docs/architecture.md" else readme_text
+        documented = set(re.findall(pattern, _extract_section(source_text, heading), re.MULTILINE))
+        if documented != live_routes:
+            errors.append(
+                f"{doc_name} API routes {sorted(documented)} != serving/api.py {sorted(live_routes)}"
+            )
 
     for _, path in sorted(live_routes):
         if path not in pres_text:
             errors.append(f"docs/presentation.md is missing documented API route '{path}'")
 
+    for endpoint in ("/health", "/ready", "/predict", "/explain"):
+        if endpoint not in azure_text:
+            errors.append(f"docs/deployment/azure.md is missing documented API route '{endpoint}'")
+
     # 3. pyproject.toml dependencies & scripts parity
-    deps, scripts = _extract_pyproject_dependencies()
+    deps, scripts = _extract_pyproject_info()
     dep_line_match = re.search(r"Core dependencies:\s*(.+?)\.", agents_text)
     if not dep_line_match:
         errors.append("AGENTS.md is missing 'Core dependencies:' line")
@@ -370,6 +368,25 @@ def validate_cli_and_api_doc_parity(
             errors.append(f"docs/architecture.md is missing pyproject script '{script_name}'")
 
     return errors
+
+
+def _assert_tokens_in_docs(
+    docs: dict[str, str],
+    tokens: tuple[str, ...],
+    *,
+    source_label: str,
+    numeric_boundary: bool = False,
+) -> None:
+    """Assert each token appears in every document with optional numeric-boundary matching."""
+    for doc_name, doc_text in docs.items():
+        for token in tokens:
+            if numeric_boundary:
+                cents_opt = r"(?:\.00)?" if token.startswith("$") else ""
+                pattern = rf"(?<![\d.]){re.escape(token)}{cents_opt}(?!(?:\.\d|\d))"
+                matched = re.search(pattern, doc_text) is not None
+            else:
+                matched = token in doc_text
+            assert matched, f"{doc_name} is missing {source_label} value '{token}'"
 
 
 def test_required_living_docs_exist() -> None:
@@ -401,69 +418,86 @@ def test_cli_api_and_dependency_doc_parity() -> None:
 def test_metadata_metrics_and_threshold_doc_parity() -> None:
     """Living docs match calibrated metrics, threshold, algorithm, and split sizes in metadata.json."""
     meta = json.loads((REPO_ROOT / "models/metadata.json").read_text(encoding="utf-8"))
-    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    pres_text = (REPO_ROOT / "docs/presentation.md").read_text(encoding="utf-8")
-    azure_text = (REPO_ROOT / "docs/deployment/azure.md").read_text(encoding="utf-8")
-    report_text = (REPO_ROOT / "reports/evaluation_report.md").read_text(encoding="utf-8")
-    glossary_text = (REPO_ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+    docs = {
+        name: (REPO_ROOT / name).read_text(encoding="utf-8")
+        for name in (
+            "README.md",
+            "docs/architecture.md",
+            "docs/presentation.md",
+            "docs/deployment/azure.md",
+            "reports/evaluation_report.md",
+            "GLOSSARY.md",
+        )
+    }
 
     algo = meta["algorithm"]
-    cutoff = f"{meta['optimal_threshold']:.2f}"
-    roc_4 = f"{meta['holdout_roc_auc']:.4f}"
-    pr_4 = f"{meta['holdout_pr_auc']:.4f}"
-    brier_4 = f"{meta['holdout_brier_score']:.4f}"
-    savings_int = f"${int(round(meta['cost_savings'])):,}"
-    opt_loss_int = f"${int(round(meta['cost_at_optimal'])):,}"
-    def_loss_int = f"${int(round(meta['cost_at_default'])):,}"
-    f1_cutoff = f"{meta['threshold_comparison']['f1_optimal']['threshold']:.2f}"
-    f1_loss_int = f"${int(round(meta['threshold_comparison']['f1_optimal']['cost'])):,}"
-    opt_fn = str(meta["threshold_comparison"]["cost_optimal"]["fn"])
-    opt_fp = str(meta["threshold_comparison"]["cost_optimal"]["fp"])
+    cutoff_str = f"{meta['optimal_threshold']:.2f}"
+    roc_str = f"{meta['holdout_roc_auc']:.4f}"
+    pr_str = f"{meta['holdout_pr_auc']:.4f}"
+    brier_str = f"{meta['holdout_brier_score']:.4f}"
+    savings_str = f"${int(round(meta['cost_savings'])):,}"
+    optimal_loss_str = f"${int(round(meta['cost_at_optimal'])):,}"
+    default_loss_str = f"${int(round(meta['cost_at_default'])):,}"
+    f1_cutoff_str = f"{meta['threshold_comparison']['f1_optimal']['threshold']:.2f}"
+    f1_loss_str = f"${int(round(meta['threshold_comparison']['f1_optimal']['cost'])):,}"
+    optimal_fn_str = str(meta["threshold_comparison"]["cost_optimal"]["fn"])
+    optimal_fp_str = str(meta["threshold_comparison"]["cost_optimal"]["fp"])
 
-    for doc_name, doc_text in (
-        ("README.md", readme_text),
-        ("docs/presentation.md", pres_text),
-        ("reports/evaluation_report.md", report_text),
-    ):
-        for expected in (
-            algo,
-            cutoff,
-            roc_4,
-            pr_4,
-            brier_4,
-            savings_int,
-            opt_loss_int,
-            def_loss_int,
-            f1_cutoff,
-            f1_loss_int,
-            opt_fn,
-            opt_fp,
-        ):
-            assert expected in doc_text, (
-                f"{doc_name} is missing metadata-aligned value '{expected}'"
-            )
+    eval_docs = {
+        name: docs[name]
+        for name in ("README.md", "docs/presentation.md", "reports/evaluation_report.md")
+    }
+    _assert_tokens_in_docs(eval_docs, (algo,), source_label="metadata.json")
+    _assert_tokens_in_docs(
+        eval_docs,
+        (
+            cutoff_str,
+            roc_str,
+            pr_str,
+            brier_str,
+            savings_str,
+            optimal_loss_str,
+            default_loss_str,
+            f1_cutoff_str,
+            f1_loss_str,
+            optimal_fn_str,
+            optimal_fp_str,
+            f"{meta['pre_refit_train_samples']:,}",
+            f"{meta['val_samples']:,}",
+            f"{meta['test_samples']:,}",
+        ),
+        source_label="metadata.json",
+        numeric_boundary=True,
+    )
+    # Threshold must appear in an explicit threshold/cutoff line, not just an unrelated 0.10.
+    for doc_name, doc_text in eval_docs.items():
+        assert any(
+            re.search(r"(?:cutoff|threshold)", line, re.IGNORECASE)
+            and re.search(rf"(?<![\d.]){re.escape(cutoff_str)}(?![\d.])", line)
+            for line in doc_text.splitlines()
+        ), f"{doc_name} does not state optimal threshold '{cutoff_str}' in a threshold/cutoff context"
 
-    assert meta["model_sha256"] in readme_text, "README.md model_sha256 mismatch"
-    assert meta["timestamp"] in readme_text, "README.md model timestamp mismatch"
-    assert meta["timestamp"] in azure_text, "docs/deployment/azure.md model timestamp mismatch"
-    assert algo in azure_text, "docs/deployment/azure.md algorithm mismatch"
-    assert cutoff in azure_text, "docs/deployment/azure.md optimal_threshold mismatch"
-    assert "sqlite:///mlflow.db" in readme_text, "README.md must document sqlite:///mlflow.db"
-    assert "models/metadata.json" in glossary_text
+    split_docs = {"docs/architecture.md": docs["docs/architecture.md"]}
+    _assert_tokens_in_docs(
+        split_docs,
+        (
+            f"{meta['pre_refit_train_samples']:,}",
+            f"{meta['val_samples']:,}",
+            f"{meta['test_samples']:,}",
+            f"{meta['train_samples']:,}",
+            str(meta["feature_count"]),
+        ),
+        source_label="metadata.json",
+        numeric_boundary=True,
+    )
 
-    # Split counts
-    train_pre = f"{meta['pre_refit_train_samples']:,}"
-    val_n = f"{meta['val_samples']:,}"
-    test_n = f"{meta['test_samples']:,}"
-    for doc_name, doc_text in (
-        ("README.md", readme_text),
-        ("docs/presentation.md", pres_text),
-        ("reports/evaluation_report.md", report_text),
-    ):
-        for split_token in (train_pre, val_n, test_n):
-            assert split_token in doc_text, (
-                f"{doc_name} is missing split size '{split_token}' from metadata.json"
-            )
+    assert meta["model_sha256"] in docs["README.md"], "README.md model_sha256 mismatch"
+    assert meta["timestamp"] in docs["README.md"], "README.md model timestamp mismatch"
+    assert meta["timestamp"] in docs["docs/deployment/azure.md"], "azure.md model timestamp mismatch"
+    assert algo in docs["docs/deployment/azure.md"], "azure.md algorithm mismatch"
+    assert cutoff_str in docs["docs/deployment/azure.md"], "azure.md optimal_threshold mismatch"
+    assert "sqlite:///mlflow.db" in docs["README.md"], "README.md must document sqlite:///mlflow.db"
+    assert "models/metadata.json" in docs["GLOSSARY.md"]
 
 
 def test_drift_metrics_doc_parity() -> None:
@@ -477,7 +511,7 @@ def test_drift_metrics_doc_parity() -> None:
 
     w5 = by_week[5]
     w7 = by_week[7]
-    baseline_auc = f"{float(w5['never_retrain_auc_reference']):.4f}"
+    never_retrain_auc = f"{float(w5['never_retrain_auc_reference']):.4f}"
     retrain_auc_tokens = (
         f"{float(w5['retrain_model_auc_recent']):.4f}",
         f"{float(w5['best_retrain_auc']):.4f}",
@@ -488,25 +522,31 @@ def test_drift_metrics_doc_parity() -> None:
         f"{float(w5['psi_mean']):.4f}",
     )
 
-    for doc_name in ("AGENTS.md", "README.md", "docs/presentation.md"):
-        doc_text = (REPO_ROOT / doc_name).read_text(encoding="utf-8")
-        assert baseline_auc in doc_text, (
-            f"{doc_name} is missing drift_metrics.csv baseline AUC '{baseline_auc}'"
-        )
-
-    for doc_name in ("AGENTS.md", "docs/presentation.md"):
-        doc_text = (REPO_ROOT / doc_name).read_text(encoding="utf-8")
-        for token in retrain_auc_tokens:
-            assert token in doc_text, (
-                f"{doc_name} is missing drift_metrics.csv AUC value '{token}'"
+    docs = {
+        name: (REPO_ROOT / name).read_text(encoding="utf-8")
+        for name in ("AGENTS.md", "README.md", "docs/presentation.md")
+    }
+    for doc_name, doc_text in docs.items():
+        for week in retrained_weeks:
+            assert re.search(rf"\bweeks?\b[^\n]*\b{week}\b", doc_text, re.IGNORECASE), (
+                f"{doc_name} is missing retrained week {week} from drift_metrics.csv"
             )
 
-    for doc_name in ("README.md", "docs/presentation.md"):
-        doc_text = (REPO_ROOT / doc_name).read_text(encoding="utf-8")
-        for token in psi_tokens:
-            assert token in doc_text, (
-                f"{doc_name} is missing drift_metrics.csv PSI value '{token}'"
-            )
+    _assert_tokens_in_docs(
+        docs, (never_retrain_auc,), source_label="drift_metrics.csv", numeric_boundary=True
+    )
+    _assert_tokens_in_docs(
+        {"AGENTS.md": docs["AGENTS.md"], "docs/presentation.md": docs["docs/presentation.md"]},
+        retrain_auc_tokens,
+        source_label="drift_metrics.csv",
+        numeric_boundary=True,
+    )
+    _assert_tokens_in_docs(
+        {"README.md": docs["README.md"], "docs/presentation.md": docs["docs/presentation.md"]},
+        psi_tokens,
+        source_label="drift_metrics.csv",
+        numeric_boundary=True,
+    )
 
 
 def test_documented_test_module_count_matches_repo() -> None:
@@ -519,6 +559,12 @@ def test_documented_test_module_count_matches_repo() -> None:
     assert f"across {actual_modules} test modules" in agents_text
     assert f"across {actual_modules} modules" in readme_text
     assert f"across `{actual_modules}` `tests/test_*.py` files" in arch_text
+
+
+def test_slugify_github_heading_strips_emoji_without_leading_hyphen() -> None:
+    """Emoji-prefixed headings slugify cleanly without leading hyphens or stripped underscores."""
+    assert slugify_github_heading("## 💻 CLI Command Reference".lstrip("# ")) == "cli-command-reference"
+    assert slugify_github_heading("model_sha256 Verification") == "model_sha256-verification"
 
 
 @pytest.mark.parametrize(
