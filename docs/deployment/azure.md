@@ -71,7 +71,7 @@ ACR_LOGIN_SERVER=$(az acr show --name $ACR_NAME --query loginServer -o tsv)
 ```
 
 ### Step 3.3: Deploy the Container App with Health & Readiness Probes
-Configure separate liveness (`GET /health`) and readiness (`GET /ready`) HTTP probes. The service exposes port `8000` and mounts the model artifacts read-only:
+Deploy the container on port `8000` (using the `models/` artifacts baked into the ACR image in Step 2.3), then configure explicit HTTP **Liveness (`GET /health`)** and **Readiness (`GET /ready`)** probes on the revision template:
 ```bash
 az containerapp create \
   --name $CONTAINER_APP_NAME \
@@ -88,7 +88,36 @@ az containerapp create \
   --min-replicas 1 \
   --max-replicas 5
 ```
-ACA automatically uses the container's `HEALTHCHECK` instruction (defined in `Dockerfile`, probing `http://localhost:8000/health` every 30s) as the liveness probe. Add an additional readiness probe targeting `GET /ready` through your ACA revision/probe configuration so traffic is only routed once `ModelBundle` has passed SHA-256 verification and is ready to score.
+Apply the ACA YAML probe configuration so liveness probes `GET /health` and readiness probes `GET /ready` (ensuring traffic routes only once `ModelBundle` passes SHA-256 verification):
+```yaml
+# containerapp-probes.yaml
+properties:
+  template:
+    containers:
+      - name: churn-prediction-api
+        image: <ACR_LOGIN_SERVER>/churn-prediction-api:v1
+        probes:
+          - type: Liveness
+            httpGet:
+              path: /health
+              port: 8000
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          - type: Readiness
+            httpGet:
+              path: /ready
+              port: 8000
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 10
+```
+```bash
+az containerapp update \
+  --name $CONTAINER_APP_NAME \
+  --resource-group $RESOURCE_GROUP \
+  --yaml containerapp-probes.yaml
+```
 
 ---
 
@@ -213,13 +242,13 @@ Expected response shape:
 ```json
 {
   "churn_probability": 0.89,
-  "base_value": 0.265,
+  "base_value": 0.2668,
   "risk_drivers": [
-    {"parent_feature": "Tenure Months", "shap_impact": 0.114},
-    {"parent_feature": "Contract", "shap_impact": 0.112}
+    {"parent_feature": "Tenure Months", "shap_impact": 0.1266},
+    {"parent_feature": "Contract", "shap_impact": 0.1224}
   ],
   "protective_factors": [
-    {"parent_feature": "Multiple Lines", "shap_impact": -0.031}
+    {"parent_feature": "Multiple Lines", "shap_impact": -0.0309}
   ],
   "top_risk_driver": "Tenure Months",
   "top_protective_factor": "Multiple Lines",

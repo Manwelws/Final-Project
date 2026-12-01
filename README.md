@@ -76,9 +76,11 @@ flowchart LR
         DRIFT["Unsupervised PSI Monitor\n(Weekly Feature Population Shift)"]
         DECAY["Supervised Decay Trigger\n(Rolling 2-Week Live AUC Drop > 0.05)"]
         SIM["Closed-Loop Retraining Engine\n(Exponential Decay Weight: 0.85^weeks)"]
+        RETRAINED[("Retrained Checkpoints & Logs\nmodels/retrained/week_N/\ndata/drift/drift_metrics.csv")]
 
         DRIFT --> SIM
         DECAY --> SIM
+        SIM --> RETRAINED
     end
 
     CLEAN --> FACTORY
@@ -87,7 +89,6 @@ flowchart LR
     STREAM --> DECAY
     REGISTRY --> DASH
     REGISTRY -.->|prior model| SIM
-    SIM ==>|promotes retrained artifact| REGISTRY
     API -.->|live frontline scoring| DASH
 
     style DataLayer fill:#0B1120,stroke:#3B82F6,color:#F9FAFB
@@ -115,7 +116,7 @@ flowchart LR
         UC4["Benchmark Candidate Models\n[churn benchmark]"]
         UC5["Tune Hyperparameters (Optuna + MLflow)\n[churn train --tune]"]
         UC6["Evaluate Model & Optimize Threshold\n[churn evaluate (cutoff 0.10)]"]
-        UC7["Monitor Feature Drift (PSI)\n[Unsupervised Live Monitor]"]
+        UC7["Monitor Covariate Drift (PSI)\n[Unsupervised Live Monitor]"]
         UC8["Detect Performance Decay & Retrain\n[ADR 0001 Retraining Simulator]"]
         UC9["View Executive KPIs & Financial ROI\n[Streamlit Operations Dashboard]"]
     end
@@ -210,7 +211,7 @@ flowchart LR
 
     subgraph Row2["Row 2: Cohorts, Imbalance Strategy & Artifact Export"]
         S5["5. Bivariate Cohorts\nChurn by Contract\nTenure & Internet tier\nCohort retention curves"]
-        S6["6. Imbalance Strategy Audit\nClass Weighting vs SMOTE\nIdentified SMOTE distortion\nin sparse dummy space"]
+        S6["6. Imbalance Strategy Audit\nNative Class Weighting\nPreserves sparse one-hot\ncategorical integrity"]
         S7["7. Statistical Tests\nPoint-Biserial (continuous)\nChi-Square (categorical)\nFeature ranking p < 0.001"]
         S8["8. Export Artifacts\nX_features.csv (7,043 × 27)\ny_target.csv (0 NaNs)\nSaved to data/processed/"]
         S5 --> S6 --> S7 --> S8
@@ -237,28 +238,28 @@ sequenceDiagram
     participant EV as Evaluator (final_project.evaluation)
     participant REG as ModelRegistry (final_project.registry)
 
-    DS->>DL: 1. load_features_and_target("data/processed")
-    DL-->>DS: X_features (7,043 × 27), y_target
-    DS->>DL: 2. get_stratified_split(X, y, test_size=0.20)
-    DL-->>DS: X_train (5,634), X_test (1,409), y_train, y_test
+    DS->>DL: 1. load_and_split_data(features_path, target_path, test_size=0.20, val_size=0.10)
+    DL-->>DS: DataSplit(X_train=4,929, X_val=705, X_test=1,409)
 
     rect rgb(6, 78, 59)
         Note over DS,REG: Strategy: Native Class Weights + Optuna Bayesian Optimization [PRODUCTION]
-        DS->>TUNER: 3. run_optuna_study(n_trials=50, candidates=[RF, LGBM, XGB, MLP, LR, KNN, Stacking, Voting])
+        DS->>TP: 2. run_training(data_dir, output_dir, tune=True, n_trials=50, test_size=0.20, val_size=0.10)
+        TP->>TUNER: run_tuning_study(X_train, y_train, n_trials=50, cv_folds=5)
         loop 50 Bayesian Trials
             TUNER->>TUNER: sample hyperparameters (TPESampler)
-            TUNER->>MLF: log_params(trial_params), log_metrics(fold_auc), set_tags(...)
+            TUNER->>MLF: log_params(params), log_metrics(...), set_tag(...)
             opt Intermediate validation below threshold
                 TUNER->>TUNER: prune trial early (MedianPruner)
                 TUNER->>MLF: set_tag("status", "PRUNED")
             end
         end
-        TUNER-->>DS: Best trial: Stacking Ensemble (CV ROC-AUC: 0.8629 ± 0.0117)
-        DS->>EV: 4. evaluate_model(best_model, X_test, y_test, cost_fn=200, cost_fp=20)
-        EV-->>DS: Optimal Cutoff = 0.10 (Loss: $14,900 vs $36,100 - Net Savings: $21,200)
-        DS->>REG: 5. ModelBundle.save("models", model, metadata)
-        DS->>EV: 6. generate_evaluation_report() & generate_shap_plots()
-        EV-->>DS: Markdown report & diagnostic figures saved to reports/
+        TUNER-->>TP: TuningResult(best_model, best_algorithm, best_roc_auc)
+        TP->>EV: 3. optimize_threshold(y_val, y_val_probs) + refit on train+val (5,634)
+        TP->>REG: 4. ModelBundle.save("models") (model.joblib + metadata.json SHA-256)
+        DS->>EV: 5. run_evaluation(data_dir, model_path, metadata_path, report_dir)
+        EV-->>DS: EvaluationSummary (Cutoff 0.10: Loss $14,900 vs $36,100 -> $21,200 savings)
+        DS->>EV: 6. run_explanation(data_dir, model_path, output_dir="reports/figures")
+        EV-->>DS: evaluation_report.md & diagnostic/SHAP figures saved to reports/
     end
 ```
 
@@ -270,18 +271,19 @@ sequenceDiagram
 classDiagram
     class DataLoader {
         +load_features_and_target(data_dir: Path) tuple[DataFrame, Series]
-        +get_stratified_split(X: DataFrame, y: Series, test_size: float, seed: int) tuple
-        +load_and_split_data(features_path, target_path, test_size, seed) DataSplit
+        +get_stratified_split(X: DataFrame, y: Series, test_size: float, random_state: int) tuple
+        +load_and_split_data(features_path, target_path, test_size, val_size, random_state) DataSplit
     }
 
     class CandidateFactory {
-        +build_candidate_models(balanced: bool, seed: int) dict[str, BaseEstimator]
-        +benchmark_candidates(X_train: DataFrame, y_train: Series, cv_folds: int) DataFrame
+        +get_candidate_model(name: str, balanced: bool, scale_pos_weight: float, random_state: int) BaseEstimator
+        +train_candidate_model(X_train, y_train, algorithm, balanced, cv_folds, random_state) TrainingResult
+        +benchmark_candidates(X: DataFrame, y: Series, algorithms: list[str], cv_folds: int, random_state: int) DataFrame
     }
 
     class TuningAndPipeline {
-        +run_optuna_study(X_train, y_train, n_trials: int, cv_folds: int) TuningResult
-        +run_training(data_dir, output_dir, algorithm, balanced, tune, n_trials) TrainingSummary
+        +run_tuning_study(X_train, y_train, n_trials: int, cv_folds: int) TuningResult
+        +run_training(data_dir, output_dir, algorithm, balanced, tune, n_trials) PipelineRunSummary
     }
 
     class ModelMetadata {
@@ -293,12 +295,13 @@ classDiagram
         +holdout_roc_auc: float
         +holdout_pr_auc: float
         +features: list[str]
+        +model_sha256: str
         +load(path: Path) ModelMetadata
         +save(path: Path) None
     }
 
     class ModelBundle {
-        +model: BaseEstimator
+        +model: Any
         +metadata: ModelMetadata
         +load(model_dir: Path) ModelBundle
         +save(model_dir: Path) None
@@ -310,35 +313,38 @@ classDiagram
     class CostMatrix {
         +cost_fn: float = 200.0
         +cost_fp: float = 20.0
-        +compute_cost(tp, fp, tn, fn) float
+        +compute_loss(fn: int, fp: int) float
     }
 
     class Evaluator {
         +compute_metrics_at_threshold(y_true, y_probs, threshold, cost_fn, cost_fp) ThresholdMetrics
-        +find_optimal_threshold(y_true, y_probs, cost_matrix) tuple[float, DataFrame]
-        +evaluate_model(model, X_test, y_test, cost_matrix) EvaluationSummary
+        +optimize_threshold(y_true, y_probs, cost_fn, cost_fp) OptimizationResult
         +run_evaluation(data_dir, model_path, metadata_path, report_dir) EvaluationSummary
+        +render_evaluation_plots(y_true, y_probs, opt_res, output_dir) list[Path]
+        +generate_evaluation_report(eval_report, output_path) Path
     }
 
     class SHAPExplainer {
-        +explain_customer_instance(model, customer_features) CustomerExplanation
-        +aggregate_shap_by_parent(shap_values, feature_names) DataFrame
+        +explain_customer_instance(model, customer_features, feature_names, explainer) CustomerExplanation
+        +group_shap_by_parent_features(shap_values, feature_names) DataFrame
         +run_explanation(data_dir, model_path, output_dir, max_samples) ExplanationResult
     }
 
     class DriftMonitor {
-        +calculate_psi(reference: ndarray, current: ndarray, n_bins: int) float
-        +compute_dataset_psi(ref_df: DataFrame, curr_df: DataFrame) dict
-        +compute_sample_weights(n_weeks: int, decay_rate: float) ndarray
+        +calculate_psi(reference: ndarray, current: ndarray, num_bins: int) float
+        +compute_dataset_psi(reference_df: DataFrame, current_df: DataFrame) dict
+        +compute_exponential_sample_weights(current_week: int, available_weeks: ndarray, decay_rate: float) ndarray
         +StreamingBatchEngine
+        +SimulationRunner
     }
 
     class ServingService {
         +app: FastAPI
-        +predict_single(request: CustomerPredictionRequest) SinglePredictionResponse
-        +predict_batch(requests: list) BatchPredictionResponse
-        +explain_single(request: CustomerPredictionRequest) CustomerExplanationResponse
         +health_check() HealthResponse
+        +ready_check() dict
+        +predict_churn(request: CustomerPredictionRequest) SinglePredictionResponse
+        +predict_churn_batch(request: BatchPredictionRequest) BatchPredictionResponse
+        +explain_customer(request: CustomerPredictionRequest) CustomerExplainResponse
     }
 
     class DashboardRouter {
@@ -381,7 +387,7 @@ stateDiagram-v2
         [*] --> EvaluatePSI
         EvaluatePSI --> PSI_Stable: PSI < 0.10 (Routine)
         EvaluatePSI --> PSI_Moderate: 0.10 <= PSI < 0.25 (Warning)
-        EvaluatePSI --> PSI_Severe: PSI >= 0.25 (Drift Alert Flagged)
+        EvaluatePSI --> PSI_Significant: PSI >= 0.25 (Significant Shift Alert)
     }
 
     UnsupervisedDriftGate --> PendingLabelQueue: Wait 2-Week Operational Label Lag
@@ -456,7 +462,7 @@ sequenceDiagram
     API->>SHAP: explain_customer_instance(bundle.model, encoded_df)
     SHAP->>SHAP: compute TreeExplainer SHAP values & group one-hot features to parent domains
     SHAP-->>API: CustomerExplanation(churn_probability, base_value, risk_drivers, protective_factors)
-    API-->>Client: 200 OK {"churn_probability": 0.89, "base_value": 0.265, "risk_drivers": [{"parent_feature": "Tenure Months", "shap_impact": 0.114}, {"parent_feature": "Contract", "shap_impact": 0.112}], "protective_factors": [{"parent_feature": "Multiple Lines", "shap_impact": -0.031}], "top_risk_driver": "Tenure Months", "attribution_method": "exact"}
+    API-->>Client: 200 OK {"churn_probability": 0.89, "base_value": 0.2668, "risk_drivers": [{"parent_feature": "Tenure Months", "shap_impact": 0.1266}, {"parent_feature": "Contract", "shap_impact": 0.1224}], "protective_factors": [{"parent_feature": "Multiple Lines", "shap_impact": -0.0309}], "top_risk_driver": "Tenure Months", "top_protective_factor": "Multiple Lines", "attribution_method": "exact"}
 
     Note over Client,SHAP: 4. High-Throughput Batch Scoring
     Client->>API: POST /predict/batch [{"profile": {...}}, {"profile": {...}}]
@@ -525,7 +531,7 @@ All candidate model families were benchmarked across **5-Fold Stratified Cross-V
 | 8 | Logistic Regression (Scaled) | Balanced | 0.8588 ± 0.0125 | 0.6786 ± 0.0208 |
 | 9 | LightGBM | Balanced (`scale_pos_weight`) | 0.8528 ± 0.0104 | 0.6668 ± 0.0283 |
 | 10 | LightGBM | Native Unweighted | 0.8517 ± 0.0083 | 0.6680 ± 0.0280 |
-| 11 | MLP Neural Network (Scaled) | Balanced | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+| 11 | MLP Neural Network (Scaled) | Unweighted (`MLPClassifier` ignores `class_weight`) | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
 | 12 | MLP Neural Network (Scaled) | Native Unweighted | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
 | 13 | Random Forest | Balanced (`class_weight`) | 0.8482 ± 0.0114 | 0.6450 ± 0.0328 |
 | 14 | Random Forest | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 |
@@ -533,7 +539,7 @@ All candidate model families were benchmarked across **5-Fold Stratified Cross-V
 | 16 | XGBoost | Balanced (`scale_pos_weight`) | 0.8379 ± 0.0093 | 0.6431 ± 0.0249 |
 | 17 | K-Nearest Neighbors (Scaled) | Native Unweighted | 0.8329 ± 0.0088 | 0.5878 ± 0.0230 |
 
-*SMOTE oversampling, SVM, and Dummy baselines were evaluated during the study and excluded from production because they distort sparse one-hot categorical space or add no discriminative value. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split.*
+*Note: `churn benchmark --all` emits 17 rows across all 9 candidate families; `MLPClassifier` lacks a `class_weight` parameter (see [GLOSSARY.md](GLOSSARY.md)), so Rank 11 and Rank 12 both execute unweighted. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split.*
 
 ### Production Holdout Evaluation (1,409 Unseen Customers)
 
@@ -690,8 +696,7 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │   ├── raw/                      # Original source Excel file (.xlsx)
 │   ├── reference/                # Static pre-drift reference holdout (15% of population)
 │   ├── live/                     # Streaming weekly batches (weeks 1–8)
-│   ├── drift/                    # Output drift metrics CSV
-│   └── retraining/               # Retraining artifacts per week
+│   └── drift/                    # Output drift metrics CSV
 ├── models/
 │   ├── model.joblib              # Serialized production model artifact
 │   ├── metadata.json             # Typed training & evaluation metadata
@@ -732,6 +737,7 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 ├── tests/                        # 166 automated pytest test cases across 24 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
+│   ├── presentation.md           # Slide deck & defense runbook
 │   ├── adr/                      # Architecture Decision Records (0001, 0002)
 │   └── deployment/
 │       └── azure.md              # Azure Container Apps deployment guide

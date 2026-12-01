@@ -58,9 +58,9 @@
   - **Null Handling**: Handled 11 blank spaces in `Total Charges` representing brand-new zero-tenure customers (imputed cleanly to `0.0`).
   - **Continuous Features**: Left **unscaled** — continuous features in `X_features.csv` are not robust-scaled; tree ensembles handle raw scales natively.
   - **Categorical Encoding**: One-hot encoding yielding a strictly numeric, NaN-free $7,043 \times 27$ feature matrix.
-  - **Zero Synthetic Distortion**: Native algorithmic class weighting chosen over SMOTE to prevent synthetic sample distortion in one-hot spaces.
+  - **Zero Synthetic Distortion**: Native algorithmic class weighting chosen over synthetic oversampling to prevent synthetic sample distortion in one-hot spaces.
 * **Speaker Script**:
-  > *"In Milestone 1, we sanitized the dataset into an authoritative 7,043 by 27 matrix. All decisions were strictly documented with explicit trade-off rationales. Crucially, we avoided SMOTE to protect against generating artificial points in discrete one-hot categorical spaces, relying instead on algorithmic sample weighting during model optimization. Continuous features were deliberately left unscaled since gradient-boosted trees are scale-invariant."*
+  > *"In Milestone 1, we sanitized the dataset into an authoritative 7,043 by 27 matrix. All decisions were strictly documented with explicit trade-off rationales. Crucially, we avoided synthetic oversampling to protect against generating artificial points in discrete one-hot categorical spaces, relying instead on algorithmic sample weighting during model optimization. Continuous features were deliberately left unscaled since gradient-boosted trees are scale-invariant."*
 
 ---
 
@@ -78,7 +78,7 @@
   | 8 | Logistic Regression (Scaled) | Balanced | 0.8588 ± 0.0125 | 0.6786 ± 0.0208 |
   | 9 | LightGBM | Balanced | 0.8528 ± 0.0104 | 0.6668 ± 0.0283 |
   | 10 | LightGBM | Native Unweighted | 0.8517 ± 0.0083 | 0.6680 ± 0.0280 |
-  | 11 | MLP Neural Network (Scaled) | Balanced | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
+  | 11 | MLP Neural Network (Scaled) | Unweighted (`MLPClassifier` ignores `class_weight`) | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
   | 12 | MLP Neural Network (Scaled) | Native Unweighted | 0.8496 ± 0.0144 | 0.6469 ± 0.0202 |
   | 13 | Random Forest | Balanced | 0.8482 ± 0.0114 | 0.6450 ± 0.0328 |
   | 14 | Random Forest | Native Unweighted | 0.8474 ± 0.0107 | 0.6443 ± 0.0310 |
@@ -96,11 +96,11 @@
 ### Slide 5: Milestone 2 — Bayesian Hyperparameter Tuning & MLflow Tracking
 * **Optuna Bayesian Optimization**:
   - Utilized Tree-structured Parzen Estimators (`TPESampler`) with `MedianPruner` across 50 trials.
-  - Tuned parameters: `learning_rate` [0.01, 0.20], `n_estimators` [50, 300], `num_leaves` [15, 63].
+  - Tuned parameters: `learning_rate` [0.01, 0.20], `n_estimators` [50, 300], `num_leaves` [15, 63] (LightGBM), `subsample` [0.6, 1.0] and `colsample_bytree` [0.6, 1.0] (XGBoost), plus `max_depth`, `reg_alpha`, and `reg_lambda`.
   - **No `min_child_samples`** was tuned.
   - MLflow logging limited to **params, tags, and metrics only** — no artifact serialization inside trials.
 * **MLflow Tracking Hub Integration**:
-  - Centralized SQLite backend (`mlflow.db`) tracking every run trial, parameter combinations, ROC-AUC, PR-AUC, and serialized model artifacts.
+  - Centralized SQLite backend (`mlflow.db`) tracking every run trial, parameter combinations, tags, and cross-validated ROC-AUC / PR-AUC metrics.
   - Full reproducibility and lineage traceability from training to deployment.
 * **Speaker Script**:
   > *"To extract maximum performance without manual guessing, we executed Bayesian optimization using Optuna. Every hyperparameter combination, pruning step, and resulting metric was logged to our MLflow tracking repository, providing a complete audit trail for compliance and model governance."*
@@ -123,7 +123,7 @@
 ---
 
 ### Slide 7: Milestone 2 — Explainable AI (SHAP Parent Feature Grouping)
-* **The Problem with Raw Dummy Explanations**:
+* **The Problem with Raw One-Hot Explanations**:
   - One-hot encoding splits categories like `Contract` into three separate features, diluting and confusing frontline retention agents.
 * **ChurnOps Innovation — Parent Category Grouping**:
   - Aggregates one-hot dummy attributions back into unified business entities (`Contract`, `Internet Service`, `Payment Method`).
@@ -140,7 +140,7 @@
 ### Slide 8: Milestone 4 — Retraining Simulation & Drift Detection (ADR 0001)
 * **Real-World Reality**:
   - Customer behavior changes over time (Covariate Drift), and billing policies alter customer loyalty (Concept Drift).
-  - Ground-truth churn labels arrive with a **2-week label delay**.
+  - Ground-truth churn labels arrive with a **2-week label lag**.
 * **ChurnOps Closed-Loop Simulator (`simulate_retraining.py`)**:
   - Simulates 8 chronological weekly batches under live conditions.
   - **Weeks 1–4**: Baseline steady-state operation.
@@ -153,7 +153,7 @@
   - Retraining triggers at **Week 3** (initial warm-up), **Week 5**, and **Week 7** under performance decay.
   - **Never-retrain baseline** holds flat at **0.8363 AUC** on static reference.
 * **Speaker Script**:
-  > *"In ADR 0001, we replaced toy simulator equations with our actual production model. We simulated an 8-week production lifecycle with a realistic 2-week label delay. When covariate and concept drift were injected in week 5, our unsupervised PSI jumped, driven by Tenure Months, and our rolling performance decay detector automatically triggered retraining cycles at weeks 3, 5, and 7, preventing model obsolescence."*
+  > *"In ADR 0001, we replaced toy simulator equations with our actual production model. We simulated an 8-week production lifecycle with a realistic 2-week label lag. When covariate and concept drift were injected in week 5, our unsupervised PSI jumped, driven by Tenure Months, and our rolling performance decay detector automatically triggered retraining cycles at weeks 3, 5, and 7, preventing model obsolescence."*
 
 ---
 
@@ -192,9 +192,9 @@
 ### Slide 11: Milestone 4 — Interactive Streamlit Dashboard Walkthrough
 * **Executive & Operational 5-Page Application Shell**:
   1. **Page 1: Executive KPI Overview**: Business portfolio risk distribution, projected revenue at risk, cost-utility ROI savings.
-  2. **Page 2: Model Diagnostics & Evaluation**: Comparative ROC & PR curves, calibration diagrams, confusion matrix at optimal cutoff `0.10`.
-  3. **Page 3: Drift Monitor & PSI Heatmap**: Weekly PSI drift timeline, feature shift distribution, and automated retraining event log.
-  4. **Page 4: Real-Time Retention Triage Simulator**: Customer risk profile explorer, interactive feature what-if adjuster (e.g. converting month-to-month to 1-year contract), and real-time waterfall explainability.
+  2. **Page 2: Model Benchmark & Diagnostics**: Comparative ROC & PR curves, calibration diagrams, confusion matrix at optimal cutoff `0.10`.
+  3. **Page 3: Drift & Retraining Monitor**: Weekly PSI drift timeline, feature shift distribution, and automated retraining event log.
+  4. **Page 4: Live Retention Scoring & Triage**: Customer risk profile explorer, interactive feature what-if adjuster (e.g. converting month-to-month to 1-year contract), and real-time waterfall explainability.
   5. **Page 5: MLflow Experiment Hub**: Live hyperparameter scatter plots, run comparisons, and model registry artifacts.
 * **Speaker Script**:
   > *"Our stakeholder dashboard is built with Streamlit and styled with a glassmorphism design system. It caters to both executives tracking portfolio revenue at risk and frontline retention agents conducting what-if simulations to save individual customers."*
@@ -237,7 +237,7 @@
 > **Answer**:  
 > *"For tabular customer data with 7,043 rows and discrete categorical features, gradient boosted decision trees and random forests consistently outperform deep neural architectures in both predictive accuracy and calibration, without the risk of extreme overfitting. While the stacking ensemble led on pure cross-validated ROC-AUC (0.8629), we deployed a Random Forest (0.8474) because it offers superior probability calibration (Brier 0.1373), mathematically exact TreeSHAP attributions essential for our real-time explanation endpoint, and sub-10ms inference latency."*
 
-### Q3: How do you handle the 2-week label delay during automated retraining?
+### Q3: How do you handle the 2-week label lag during automated retraining?
 > **Answer**:  
 > *"In telecommunications, whether a customer has truly churned cannot be determined immediately; a billing cycle grace period is required. Our simulator strictly mirrors this reality: at week $N$, the pipeline only receives ground-truth labels for week $N-2$. During weeks $N-1$ and $N$, the system operates unsupervised, tracking drift via the Population Stability Index (PSI). Once labels arrive at week $N+2$, performance decay is evaluated on recent labeled batches, triggering retraining only when statistical degradation is confirmed (rolling AUC strictly more than 0.05 below the best)."*
 
