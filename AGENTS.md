@@ -9,7 +9,7 @@ uv run python notebooks/simulate_retraining.py
 # or via the unified CLI:
 uv run churn simulate
 ```
-Run from the project root. It reads `data/processed/X_features.csv` and `y_target.csv`, simulates 8 weekly batches with 2-week label lag, injects covariate + concept drift at weeks 5–8, and triggers retraining on performance decay (rolling 2-week live AUC). Outputs go to `data/live/`, `data/reference/`, `data/drift/`, and `models/retrained/`.
+Run from the project root. It reads `data/processed/X_features.csv` and `y_target.csv`, simulates 8 weekly batches with 2-week label lag, injects covariate + concept drift at weeks 5–8, and triggers retraining on performance decay via prequential (test-then-train) Live AUC. Outputs go to `data/live/`, `data/reference/`, `data/drift/`, and `models/retrained/`.
 
 A hermetic test suite of 200 tests across 25 test modules exists (`uv run pytest -q`). GitHub Actions CI (`.github/workflows/ci.yml`) runs `uv run ruff check .`, `uv run pytest -q`, and `docker build -t churnops:ci .` on pushes and PRs to `master`. Verify changes locally with `uv run ruff check .` and `uv run pytest -q`.
 
