@@ -5,9 +5,22 @@ import pandas as pd
 import pytest
 
 from final_project.domain.cost import CostMatrix
+from final_project.dashboard import styles as dashboard_styles
 from final_project.dashboard.styles import (
+    CHART_HEIGHT_COMPACT,
+    CHART_HEIGHT_WIDE,
     COLORS,
-    CUSTOM_CSS,
+    RISK_BADGE_COLORS,
+    RISK_HEX_COLORS,
+    STATUS_BADGE_COLORS,
+    format_auc,
+    format_count,
+    format_currency_whole,
+    format_monthly_charge,
+    format_pp_delta,
+    format_prob,
+    format_psi,
+    get_plotly_layout_defaults,
     style_plotly_figure,
 )
 from final_project.dashboard.state import (
@@ -21,23 +34,134 @@ import plotly.graph_objects as go
 
 
 def test_styles_and_theme_tokens() -> None:
-    """Verify theme tokens and custom CSS definitions."""
-    assert "bg_dark" in COLORS
-    assert "primary" in COLORS
-    assert "success" in COLORS
-    assert "danger" in COLORS
+    """Verify locked light-mode theme tokens, .streamlit/config.toml, formatters, and absence of CUSTOM_CSS."""
+    from pathlib import Path
+    import tomllib
 
-    assert "font-family: 'Outfit'" in CUSTOM_CSS or "Outfit" in CUSTOM_CSS
-    assert "glass-card" in CUSTOM_CSS
-    assert "metric-value" in CUSTOM_CSS
+    # 1. Legacy dark CSS must be completely removed
+    assert not hasattr(dashboard_styles, "CUSTOM_CSS")
+    assert "bg_dark" not in COLORS
+
+    # 2. Light-mode palette tokens
+    expected_colors = {
+        "bg": "#FFFFFF",
+        "surface": "#F4F6F8",
+        "surface_subtle": "#F8FAFC",
+        "border": "#E5E7EB",
+        "primary": "#0284C7",
+        "success": "#059669",
+        "warning": "#D97706",
+        "danger": "#E11D48",
+        "violet": "#7C3AED",
+        "cyan": "#0891B2",
+        "gray": "#6B7280",
+        "text_main": "#111827",
+        "text_muted": "#4B5563",
+        "text_subtle": "#6B7280",
+    }
+    for key, hex_val in expected_colors.items():
+        assert COLORS[key] == hex_val
+
+    # 3. Semantic badge & chart height exports
+    assert RISK_BADGE_COLORS == {"High": "red", "Medium": "orange", "Low": "green"}
+    assert RISK_HEX_COLORS == {"High": "#E11D48", "Medium": "#D97706", "Low": "#059669"}
+    assert STATUS_BADGE_COLORS == {
+        "API Connected": "green",
+        "Standalone": "gray",
+        "PSI Alert": "orange",
+        "Retrained": "blue",
+        "Stable": "green",
+    }
+    assert CHART_HEIGHT_COMPACT == 340
+    assert CHART_HEIGHT_WIDE == 380
+
+    # 4. Locked .streamlit/config.toml light theme tokens
+    config_path = Path(".streamlit/config.toml")
+    assert config_path.is_file(), ".streamlit/config.toml must exist"
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    theme = config["theme"]
+    assert theme["base"] == "light"
+    assert theme["primaryColor"] == "#0284C7"
+    assert theme["backgroundColor"] == "#FFFFFF"
+    assert theme["secondaryBackgroundColor"] == "#F4F6F8"
+    assert theme["textColor"] == "#111827"
+    assert theme["borderColor"] == "#E5E7EB"
+    assert theme["redColor"] == "#E11D48"
+    assert theme["orangeColor"] == "#D97706"
+    assert theme["greenColor"] == "#059669"
+    assert theme["baseFontSize"] == 15
+    assert theme["showWidgetBorder"] is True
+    assert theme["linkUnderline"] is False
+
+    # 5. Standardized number formatters
+    assert format_currency_whole(12340.4) == "$12,340"
+    assert format_currency_whole(-1234.6) == "-$1,235"
+    assert format_monthly_charge(90.35) == "$90.35/mo"
+    assert format_prob(0.71) == "71.0%"
+    assert format_pp_delta(-62.0) == "-62.0 pp"
+    assert format_pp_delta(5.24) == "+5.2 pp"
+    assert format_pp_delta(0.0) == "0.0 pp"
+    assert format_auc(0.8423) == "0.842"
+    assert format_psi(0.314) == "0.31"
+    assert format_count(1409) == "1,409"
 
 
 def test_plotly_style_helper() -> None:
-    """Verify Plotly figure dark-mode styling helper."""
-    fig = go.Figure(data=[go.Scatter(x=[1, 2], y=[3, 4])])
-    styled_fig = style_plotly_figure(fig)
-    assert styled_fig.layout.template is not None
-    assert styled_fig.layout.paper_bgcolor == "rgba(17, 24, 39, 0)"
+    """Verify light-mode Plotly styling helper preserves axis titles/ranges and applies light tokens."""
+    defaults = get_plotly_layout_defaults(height=CHART_HEIGHT_COMPACT)
+    assert defaults["template"] == "plotly_white"
+    assert defaults["paper_bgcolor"] == "rgba(0,0,0,0)"
+    assert defaults["plot_bgcolor"] == "rgba(0,0,0,0)"
+    assert defaults["height"] == CHART_HEIGHT_COMPACT
+    assert defaults["legend"]["orientation"] == "h"
+    assert defaults["legend"]["y"] == pytest.approx(1.08)
+
+    fig = go.Figure(data=[go.Scatter(x=[1, 2], y=[3, 4], name="Series A")])
+    fig.update_xaxes(title_text="Week", range=[0, 10])
+    fig.update_yaxes(title_text="ROC-AUC", range=[0.5, 1.0])
+
+    styled_fig = style_plotly_figure(fig, height=CHART_HEIGHT_WIDE)
+    assert styled_fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
+    assert styled_fig.layout.plot_bgcolor == "rgba(0,0,0,0)"
+    assert styled_fig.layout.height == CHART_HEIGHT_WIDE
+    assert styled_fig.layout.font.color == "#111827"
+    assert styled_fig.layout.legend.orientation == "h"
+    assert styled_fig.layout.legend.y == pytest.approx(1.08)
+    assert styled_fig.layout.hoverlabel.bgcolor == "#FFFFFF"
+    # Horizontal gridlines only, preserving titles & ranges
+    assert styled_fig.layout.xaxis.showgrid is False
+    assert styled_fig.layout.xaxis.title.text == "Week"
+    assert list(styled_fig.layout.xaxis.range) == [0, 10]
+    assert styled_fig.layout.yaxis.showgrid is True
+    assert styled_fig.layout.yaxis.gridcolor == "#E5E7EB"
+    assert styled_fig.layout.yaxis.title.text == "ROC-AUC"
+    assert list(styled_fig.layout.yaxis.range) == [0.5, 1.0]
+
+
+def test_render_page_header_and_missing_model_error() -> None:
+    """Verify native page header with right slot and missing-model error recovery banner."""
+    from streamlit.testing.v1 import AppTest
+
+    header_app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from final_project.dashboard.styles import render_page_header\n"
+        "render_page_header('Executive overview', 'Portfolio summary', right_slot=lambda: st.badge('API Connected', color='green'))\n"
+    ).run(timeout=10)
+    assert not header_app.exception
+    assert any("Executive overview" in t.value for t in header_app.title)
+    assert any("Portfolio summary" in c.value for c in header_app.caption)
+
+    err_app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from final_project.dashboard.styles import render_missing_model_error\n"
+        "render_missing_model_error('models/model.joblib not found')\n"
+        "st.write('SHOULD_NOT_RENDER')\n"
+    ).run(timeout=10)
+    assert not err_app.exception
+    assert len(err_app.error) == 1
+    assert "uv run churn train" in err_app.error[0].value
+    assert "models/model.joblib not found" in err_app.error[0].value
+    assert not any("SHOULD_NOT_RENDER" in m.value for m in err_app.markdown)
 
 
 
@@ -368,9 +492,8 @@ def test_drift_monitor_attributes_peak_psi_to_the_feature_and_week(
     ).run(timeout=10)
 
     assert not app.exception
-    peak_psi_card = next(block.value for block in app.get("html") if "Peak Feature PSI" in block.value)
-    assert "Tenure Months" in peak_psi_card
-    assert "Week 5" in peak_psi_card
+    assert any(m.label == "Peak Feature PSI" for m in app.metric)
+    assert any("Tenure Months" in c.value and "Week 5" in c.value for c in app.caption)
 
 
 def test_retention_triage_components(synthetic_model_bundle_dir) -> None:
@@ -824,6 +947,189 @@ def test_compute_grounded_holdout_roi_modes_bases_scaling_and_validation() -> No
         compute_grounded_holdout_roi(cohort_df, value_basis="monthly")
     with pytest.raises(ValueError, match="top_k"):
         compute_grounded_holdout_roi(cohort_df, targeting_mode="top_k", top_k=None)
+
+
+def test_evaluate_what_if_scenario_immutability_validation_and_shap_shifts(
+    synthetic_model_bundle_dir,
+) -> None:
+    """Verify 5-lever What-If engine immutability, non-lever filtering, validation, and top-k SHAP shifts."""
+    from copy import deepcopy
+    from final_project.dashboard.state import (
+        SHAPShiftEntry,
+        WHAT_IF_LEVERS,
+        WhatIfResult,
+        evaluate_what_if_scenario,
+        load_shap_explainer,
+    )
+
+    assert WHAT_IF_LEVERS == (
+        "contract",
+        "monthly_charges",
+        "tech_support",
+        "online_security",
+        "payment_method",
+    )
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    base_profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 2.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 95.0,
+        "total_charges": 190.0,
+        "cltv": 3200.0,
+    }
+    snapshot = deepcopy(base_profile)
+
+    # 1. Non-lever overrides (tenure_months, total_charges, gender, cltv) are ignored
+    res_ignored = evaluate_what_if_scenario(
+        base_profile,
+        {
+            "tenure_months": 72.0,
+            "total_charges": 9999.0,
+            "gender": "Male",
+            "cltv": 6500.0,
+        },
+        bundle=bundle,
+        explainer=explainer,
+    )
+    assert base_profile == snapshot
+    assert isinstance(res_ignored, WhatIfResult)
+    assert res_ignored.before_prob == pytest.approx(res_ignored.after_prob)
+    assert res_ignored.delta_pp == pytest.approx(0.0)
+    assert res_ignored.before_tier == res_ignored.after_tier
+    assert res_ignored.cutoff == pytest.approx(bundle.metadata.optimal_threshold)
+
+    # 2. Valid 5-lever intervention produces delta_pp and sorted top-3 SHAP shifts without mutating base_profile
+    res_save = evaluate_what_if_scenario(
+        base_profile,
+        {
+            "contract": "Two year",
+            "monthly_charges": 75.0,
+            "tech_support": "Yes",
+            "online_security": "Yes",
+            "payment_method": "Credit card (automatic)",
+            "tenure_months": 72.0,  # ignored immutable key
+        },
+        bundle=bundle,
+        base_explanation=res_ignored.before_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+    )
+    assert base_profile == snapshot
+    assert res_save.delta_pp == pytest.approx((res_save.after_prob - res_save.before_prob) * 100.0)
+    assert res_save.before_explanation is res_ignored.before_explanation
+    assert len(res_save.top_shap_shifts) == 3
+    assert all(isinstance(entry, SHAPShiftEntry) for entry in res_save.top_shap_shifts)
+    abs_deltas = [abs(entry.delta_shap) for entry in res_save.top_shap_shifts]
+    assert abs_deltas == sorted(abs_deltas, reverse=True)
+    for entry in res_save.top_shap_shifts:
+        assert entry.delta_shap == pytest.approx(entry.after_shap - entry.before_shap)
+
+    # 3. Canonical lever validation errors
+    with pytest.raises(ValueError, match="contract"):
+        evaluate_what_if_scenario(base_profile, {"contract": "Three year"}, bundle=bundle)
+    with pytest.raises(ValueError, match="tech_support"):
+        evaluate_what_if_scenario(base_profile, {"tech_support": "Maybe"}, bundle=bundle)
+    with pytest.raises(ValueError, match="online_security"):
+        evaluate_what_if_scenario(base_profile, {"online_security": "Enabled"}, bundle=bundle)
+    with pytest.raises(ValueError, match="payment_method"):
+        evaluate_what_if_scenario(base_profile, {"payment_method": "Bitcoin"}, bundle=bundle)
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_scenario(base_profile, {"monthly_charges": 0.0}, bundle=bundle)
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_scenario(base_profile, {"monthly_charges": -10.0}, bundle=bundle)
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_scenario(base_profile, {"monthly_charges": True}, bundle=bundle)
+
+
+def test_evaluate_what_if_real_canonical_hero_4873_ilolj() -> None:
+    """Verify real holdout hero 4873-ILOLJ What-If progression (~71% -> ~37% -> ~25% -> ~9% -> Low)."""
+    from pathlib import Path
+    from final_project.dashboard.state import (
+        decode_encoded_row_to_profile,
+        evaluate_what_if_scenario,
+        load_scored_holdout_cohort,
+        load_shap_explainer,
+    )
+
+    raw_excel = Path("data/raw/Telco_customer_churn.xlsx")
+    model_path = Path("models/model.joblib")
+    features_path = Path("data/processed/X_features.csv")
+    if not (raw_excel.exists() and model_path.exists() and features_path.exists()):
+        pytest.skip("Real dataset or production model artifact not available")
+
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+    load_shap_explainer.clear()
+
+    cohort_df, X_test, _, _ = load_scored_holdout_cohort()
+    bundle = load_model_bundle()
+    explainer = load_shap_explainer()
+
+    hero_row = cohort_df.loc[cohort_df["customer_id"] == "4873-ILOLJ"].iloc[0]
+    hero_pos = int(hero_row["pos"])
+    hero_profile = decode_encoded_row_to_profile(X_test.reset_index(drop=True).iloc[hero_pos])
+
+    # Step 1: One year + Online Security -> ~37.0%
+    step1 = evaluate_what_if_scenario(
+        hero_profile,
+        {"contract": "One year", "online_security": "Yes"},
+        bundle=bundle,
+        explainer=explainer,
+    )
+    assert step1.before_tier == "High"
+    assert step1.before_prob == pytest.approx(0.71, abs=0.05)
+    assert step1.after_prob == pytest.approx(0.37, abs=0.06)
+    assert step1.delta_pp < -20.0
+
+    # Step 2: Two year contract alone -> ~25.0%
+    step2 = evaluate_what_if_scenario(
+        hero_profile,
+        {"contract": "Two year"},
+        bundle=bundle,
+        base_explanation=step1.before_explanation,
+        explainer=explainer,
+    )
+    assert step2.after_prob == pytest.approx(0.25, abs=0.06)
+    assert step2.after_prob < step1.after_prob
+
+    # Step 3: Full retention bundle (Two year + Online Security + Tech Support + automatic payment) -> ~9.0% (Low)
+    step3 = evaluate_what_if_scenario(
+        hero_profile,
+        {
+            "contract": "Two year",
+            "online_security": "Yes",
+            "tech_support": "Yes",
+            "payment_method": "Credit card (automatic)",
+        },
+        bundle=bundle,
+        base_explanation=step1.before_explanation,
+        explainer=explainer,
+    )
+    assert step3.after_prob == pytest.approx(0.09, abs=0.05)
+    assert step3.after_tier == "Low"
+    assert step3.delta_pp < -50.0
+    assert len(step3.top_shap_shifts) == 3
+
 
 
 
