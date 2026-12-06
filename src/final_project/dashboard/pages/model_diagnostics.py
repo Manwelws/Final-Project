@@ -59,11 +59,11 @@ def _run_candidate_benchmarks(
             "Model": results["model"],
             "Class Weighting": results["weighting"],
             "CV ROC-AUC": [
-                f"{mean:.4f} ± {std:.4f}"
+                f"{mean:.3f} ± {std:.3f}"
                 for mean, std in zip(results["roc_auc_mean"], results["roc_auc_std"])
             ],
             "CV PR-AUC": [
-                f"{mean:.4f} ± {std:.4f}"
+                f"{mean:.3f} ± {std:.3f}"
                 for mean, std in zip(results["pr_auc_mean"], results["pr_auc_std"])
             ],
         }

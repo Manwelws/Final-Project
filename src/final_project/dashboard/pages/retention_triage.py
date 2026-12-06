@@ -11,6 +11,9 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from final_project.dashboard.state import (
+    CONTRACT_OPTIONS,
+    PAYMENT_METHOD_OPTIONS,
+    YES_NO_OPTIONS,
     ModelArtifactLoadError,
     decode_encoded_row_to_profile,
     evaluate_what_if_scenario,
@@ -231,15 +234,7 @@ def generate_retention_recommendations(
 
 
 _DEFAULT_RISK_TIERS: list[str] = ["High", "Medium", "Low"]
-_CONTRACT_FILTER_OPTIONS: list[str] = ["All", "Month-to-month", "One year", "Two year"]
-_CONTRACT_OPTIONS: list[str] = ["Month-to-month", "One year", "Two year"]
-_YES_NO_OPTIONS: list[str] = ["No", "Yes"]
-_PAYMENT_METHOD_OPTIONS: list[str] = [
-    "Electronic check",
-    "Mailed check",
-    "Bank transfer (automatic)",
-    "Credit card (automatic)",
-]
+_CONTRACT_FILTER_OPTIONS: list[str] = ["All", *CONTRACT_OPTIONS]
 _MIN_MONTHLY_CHARGE: float = 18.0
 _MAX_MONTHLY_CHARGE: float = 130.0
 
@@ -260,21 +255,21 @@ def _reset_what_if_state(customer_id: str, profile: dict[str, Any]) -> None:
     """Reset all 5 Counterfactual What-If lever keys to the active customer's actual values."""
     st.session_state["triage_whatif_customer_id"] = customer_id
     st.session_state["triage_whatif_contract"] = (
-        str(profile["contract"]) if profile.get("contract") in _CONTRACT_OPTIONS else _CONTRACT_OPTIONS[0]
+        str(profile["contract"]) if profile.get("contract") in CONTRACT_OPTIONS else CONTRACT_OPTIONS[0]
     )
     st.session_state["triage_whatif_monthly_charges"] = _clamp_monthly_charge(
         float(profile.get("monthly_charges", _MIN_MONTHLY_CHARGE))
     )
     st.session_state["triage_whatif_tech_support"] = (
-        str(profile["tech_support"]) if profile.get("tech_support") in _YES_NO_OPTIONS else "No"
+        str(profile["tech_support"]) if profile.get("tech_support") in YES_NO_OPTIONS else "No"
     )
     st.session_state["triage_whatif_online_security"] = (
-        str(profile["online_security"]) if profile.get("online_security") in _YES_NO_OPTIONS else "No"
+        str(profile["online_security"]) if profile.get("online_security") in YES_NO_OPTIONS else "No"
     )
     st.session_state["triage_whatif_payment_method"] = (
         str(profile["payment_method"])
-        if profile.get("payment_method") in _PAYMENT_METHOD_OPTIONS
-        else _PAYMENT_METHOD_OPTIONS[0]
+        if profile.get("payment_method") in PAYMENT_METHOD_OPTIONS
+        else PAYMENT_METHOD_OPTIONS[0]
     )
 
 
@@ -298,23 +293,23 @@ def _render_what_if_simulator(
         with w_col1:
             contract = st.selectbox(
                 "Contract",
-                options=_CONTRACT_OPTIONS,
+                options=list(CONTRACT_OPTIONS),
                 key="triage_whatif_contract",
             )
             tech_support = st.selectbox(
                 "Tech Support",
-                options=_YES_NO_OPTIONS,
+                options=list(YES_NO_OPTIONS),
                 key="triage_whatif_tech_support",
             )
         with w_col2:
             payment_method = st.selectbox(
                 "Payment Method",
-                options=_PAYMENT_METHOD_OPTIONS,
+                options=list(PAYMENT_METHOD_OPTIONS),
                 key="triage_whatif_payment_method",
             )
             online_security = st.selectbox(
                 "Online Security",
-                options=_YES_NO_OPTIONS,
+                options=list(YES_NO_OPTIONS),
                 key="triage_whatif_online_security",
             )
 

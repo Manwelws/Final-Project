@@ -562,16 +562,18 @@ WHAT_IF_LEVERS: tuple[str, ...] = (
     "payment_method",
 )
 
-_VALID_CONTRACTS: frozenset[str] = frozenset({"Month-to-month", "One year", "Two year"})
-_VALID_YES_NO: frozenset[str] = frozenset({"Yes", "No"})
-_VALID_PAYMENT_METHODS: frozenset[str] = frozenset(
-    {
-        "Electronic check",
-        "Mailed check",
-        "Bank transfer (automatic)",
-        "Credit card (automatic)",
-    }
+CONTRACT_OPTIONS: tuple[str, ...] = ("Month-to-month", "One year", "Two year")
+YES_NO_OPTIONS: tuple[str, ...] = ("No", "Yes")
+PAYMENT_METHOD_OPTIONS: tuple[str, ...] = (
+    "Electronic check",
+    "Mailed check",
+    "Bank transfer (automatic)",
+    "Credit card (automatic)",
 )
+
+_VALID_CONTRACTS: frozenset[str] = frozenset(CONTRACT_OPTIONS)
+_VALID_YES_NO: frozenset[str] = frozenset(YES_NO_OPTIONS)
+_VALID_PAYMENT_METHODS: frozenset[str] = frozenset(PAYMENT_METHOD_OPTIONS)
 
 
 @dataclass(frozen=True)

@@ -28,6 +28,7 @@ from final_project.dashboard.styles import (
     render_page_header,
     style_plotly_figure,
 )
+from final_project.domain.policies import DriftPolicy
 from final_project.simulation import SimulationConfig, run_simulation
 
 _SIMULATION_START_DATE = date(2026, 1, 5)
@@ -137,8 +138,9 @@ def _resolve_status_badge(sliced_drift: pd.DataFrame) -> tuple[str, str]:
     if not sliced_drift.empty and "retrained" in sliced_drift.columns and sliced_drift["retrained"].eq(True).any():
         return "Retrained", STATUS_BADGE_COLORS["Retrained"]
     if not sliced_drift.empty:
+        alert_threshold = DriftPolicy().psi_threshold_alert
         has_psi_alert = (
-            ("psi_max" in sliced_drift.columns and (sliced_drift["psi_max"] >= 0.25).any())
+            ("psi_max" in sliced_drift.columns and (sliced_drift["psi_max"] >= alert_threshold).any())
             or (
                 "psi_status" in sliced_drift.columns
                 and sliced_drift["psi_status"].eq("Significant Shift (Drift Detected)").any()
@@ -465,11 +467,12 @@ def render_drift_section() -> None:
             help="Strict prequential out-of-sample ROC-AUC computed on newly released ground-truth labels before any retraining fit.",
         )
     with c2:
+        alert_threshold = DriftPolicy().psi_threshold_alert
         st.metric(
             label="Peak Feature PSI",
             value=format_psi(peak_psi) if peak_psi is not None else "Unavailable",
             delta=peak_delta,
-            delta_color="inverse" if peak_psi is not None and peak_psi >= 0.25 else "off",
+            delta_color="inverse" if peak_psi is not None and peak_psi >= alert_threshold else "off",
             border=True,
             help="Population Stability Index (PSI) measures Covariate Drift between Reference Data and incoming weekly batches (>= 0.25 signals significant shift).",
         )
@@ -581,10 +584,25 @@ def render_drift_section() -> None:
         table_headers.extend(["Retrained Live AUC", "Retrained", "Trigger Reason"])
         display_df = sliced_drift[table_cols].copy()
         display_df.columns = table_headers
+        audit_column_config: dict[str, Any] = {
+            "Mean PSI": st.column_config.NumberColumn("Mean PSI", format="%.2f"),
+            "Max PSI": st.column_config.NumberColumn("Max PSI", format="%.2f"),
+            "Retrained Live AUC": st.column_config.NumberColumn("Retrained Live AUC", format="%.3f"),
+        }
+        if baseline_col is not None:
+            baseline_header = (
+                "Never-Retrain Live AUC"
+                if baseline_col == "never_retrain_auc_live"
+                else "Never-Retrain Ref AUC"
+            )
+            audit_column_config[baseline_header] = st.column_config.NumberColumn(
+                baseline_header, format="%.3f"
+            )
         st.dataframe(
             display_df,
             hide_index=True,
             width="stretch",
+            column_config=audit_column_config,
             alt=f"Weekly drift and retraining audit log through {format_week_label(selected_week)}",
         )
 

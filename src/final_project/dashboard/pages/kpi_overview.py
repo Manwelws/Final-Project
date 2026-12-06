@@ -11,6 +11,7 @@ from sklearn.metrics import roc_auc_score
 import streamlit as st
 
 from final_project.dashboard.state import (
+    CONTRACT_OPTIONS,
     ModelArtifactLoadError,
     compute_grounded_holdout_roi,
     compute_holdout_financial_impact,
@@ -33,7 +34,6 @@ from final_project.domain.cost import CostMatrix
 
 logger = logging.getLogger(__name__)
 
-_CONTRACT_ORDER: tuple[str, ...] = ("Month-to-month", "One year", "Two year")
 _RISK_TIER_ORDER: tuple[str, ...] = ("High", "Medium", "Low")
 
 _TARGETING_MODE_MAP: dict[str, Literal["high_only", "high_and_medium", "top_k"]] = {
@@ -57,8 +57,8 @@ def generate_contract_risk_chart(cohort_df: pd.DataFrame) -> go.Figure:
         return fig
 
     counts = cohort_df.groupby(["contract", "risk_tier"]).size().unstack(fill_value=0)
-    ordered_contracts = [c for c in _CONTRACT_ORDER if c in counts.index] + [
-        str(c) for c in counts.index if c not in _CONTRACT_ORDER
+    ordered_contracts = [c for c in CONTRACT_OPTIONS if c in counts.index] + [
+        str(c) for c in counts.index if c not in CONTRACT_OPTIONS
     ]
     counts = counts.reindex(ordered_contracts, fill_value=0)
 

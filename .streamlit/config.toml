@@ -29,17 +29,6 @@ metricValueFontWeight = 700
 baseRadius = "0.65rem"
 buttonRadius = "0.65rem"
 showWidgetBorder = true
-showSidebarBorder = true
 linkUnderline = false
 paddingTop = "2rem"
 paddingBottom = "5.5rem"
-
-[theme.sidebar]
-backgroundColor = "#F8FAFC"
-secondaryBackgroundColor = "#FFFFFF"
-codeBackgroundColor = "#F1F5F9"
-textColor = "#111827"
-borderColor = "#E5E7EB"
-primaryColor = "#0284C7"
-linkColor = "#0284C7"
-paddingTop = "1rem"
