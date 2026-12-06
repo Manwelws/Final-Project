@@ -10,8 +10,16 @@ import time
 from typing import Any
 import zlib
 from fastapi import FastAPI, HTTPException, status
+import pandas as pd
 from pydantic import ValidationError
 
+from final_project.analytics import (
+    build_scored_holdout_cohort,
+    split_model_holdout,
+)
+from final_project.copilot.service import CopilotService, _load_feature_psi_matrix_pure
+from final_project.copilot.tools import CopilotToolbox
+from final_project.data import load_features_and_target
 from final_project.registry import ModelBundle
 from final_project.explainability import explain_customer_instance, get_or_create_explainer
 from final_project.serving.schemas import (
@@ -23,6 +31,8 @@ from final_project.serving.schemas import (
     CustomerExplainResponse,
     DriverContribution,
     HealthResponse,
+    ChatRequest,
+    ChatResponse,
 )
 from final_project.serving.adapter import (
     resolve_to_dataframe,
@@ -57,6 +67,7 @@ _SHAP_EXPLAIN_ERRORS = (
     RuntimeError,
     ArithmeticError,
 )
+_COPILOT_INIT_ERRORS = (OSError, ValueError, KeyError)
 
 
 @asynccontextmanager
@@ -108,6 +119,58 @@ def get_explainer(bundle: ModelBundle) -> Any:
         explainer = get_or_create_explainer(bundle.model)
         app.state.explainer = explainer
     return explainer
+
+
+def get_copilot_service() -> CopilotService:
+    """Retrieve or lazily initialize the cached CopilotService instance."""
+    service = getattr(app.state, "copilot_service", None)
+    if service is not None:
+        return service
+
+    bundle = get_model_bundle()
+    explainer = get_explainer(bundle)
+
+    data_dir = Path(os.environ.get("CHURN_DATA_DIR", "data/processed"))
+    raw_excel_path = os.environ.get("CHURN_RAW_EXCEL", "data/raw/Telco_customer_churn.xlsx")
+    drift_path = Path(os.environ.get("CHURN_DRIFT_CSV", "data/drift/drift_metrics.csv"))
+    reference_path = Path(os.environ.get("CHURN_REFERENCE_CSV", "data/reference/X_reference.csv"))
+    live_features_dir = Path(os.environ.get("CHURN_LIVE_FEATURES_DIR", "data/live/features"))
+
+    try:
+        X, y = load_features_and_target(data_dir)
+        _, X_test, _, y_test = split_model_holdout(
+            X,
+            y,
+            test_samples=bundle.metadata.test_samples,
+            random_state=bundle.metadata.random_state,
+        )
+        cohort_df = build_scored_holdout_cohort(
+            bundle=bundle,
+            X_test=X_test,
+            y_test=y_test,
+            raw_excel_path=raw_excel_path,
+        )
+        drift_df = pd.read_csv(drift_path) if drift_path.exists() else None
+        feature_psi_df = _load_feature_psi_matrix_pure(reference_path, live_features_dir)
+        toolbox = CopilotToolbox(
+            bundle=bundle,
+            cohort_df=cohort_df,
+            X_test=X_test,
+            y_test=y_test,
+            explainer=explainer,
+            drift_df=drift_df,
+            feature_psi_df=feature_psi_df,
+        )
+        service = CopilotService(toolbox=toolbox)
+    except _COPILOT_INIT_ERRORS as exc:
+        logger.error("Failed to initialize CopilotService from %s: %s", data_dir, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Copilot service unavailable: {exc}",
+        )
+
+    app.state.copilot_service = service
+    return service
 
 
 @app.get(
@@ -332,4 +395,20 @@ def explain_customer(request: CustomerPredictionRequest) -> CustomerExplainRespo
         top_protective_factor=top_prot,
         attribution_method=explanation.attribution_method,
     )
+
+
+@app.post(
+    "/chat",
+    response_model=ChatResponse,
+    tags=["Copilot"],
+    summary="Stateless Operations & Retention Copilot turn",
+)
+def chat_with_copilot(request: ChatRequest) -> ChatResponse:
+    """Execute one stateless Operations & Retention Copilot turn with grounded read-only tools.
+
+    Always returns HTTP 200 (with ``provider_used="unavailable"`` when cloud LLM providers are
+    unconfigured or unreachable) so callers never receive an unhandled 500 on provider outages.
+    """
+    service = get_copilot_service()
+    return service.chat(request)
 
