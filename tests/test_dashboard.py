@@ -2346,6 +2346,450 @@ def test_audit_and_trial_tables_apply_standard_number_column_config(monkeypatch)
     assert trial_cfg["Cv Pr Auc"]["type_config"]["format"] == "%.3f"
 
 
+def test_copilot_starter_prompts_and_provider_constants() -> None:
+    """Verify exact 3x4 starter prompts (including CustomerID interpolation) and provider maps."""
+    from final_project.dashboard.copilot_drawer import (
+        PROVIDER_LABELS,
+        PROVIDER_OVERRIDE_OPTIONS,
+        get_starter_prompts,
+    )
+
+    assert PROVIDER_LABELS == {
+        "gemini": "Gemini 2.5 Flash",
+        "openrouter": "OpenRouter",
+        "groq": "Groq",
+        "unavailable": "Unavailable",
+    }
+    assert PROVIDER_OVERRIDE_OPTIONS == {
+        "Auto": "auto",
+        "Gemini 2.5 Flash": "gemini",
+        "OpenRouter": "openrouter",
+        "Groq": "groq",
+    }
+
+    assert get_starter_prompts("Executive overview") == [
+        "Summarize holdout portfolio risk and net ROI",
+        "Which contract segment has the highest churn exposure?",
+        "Compare ROI for targeting High-risk only vs. High + Medium",
+        "What is our current model health and drift status?",
+    ]
+    assert get_starter_prompts("Customer triage") == [
+        "Explain why 4873-ILOLJ is at risk",
+        "What if we move 4873-ILOLJ to a One-year contract with Online Security?",
+        "Show the top 5 highest-risk month-to-month accounts",
+        "Draft a retention action summary for 4873-ILOLJ",
+    ]
+    assert get_starter_prompts("Customer triage", selected_customer_id="7590-VHVEG") == [
+        "Explain why 7590-VHVEG is at risk",
+        "What if we move 7590-VHVEG to a One-year contract with Online Security?",
+        "Show the top 5 highest-risk month-to-month accounts",
+        "Draft a retention action summary for 7590-VHVEG",
+    ]
+    assert get_starter_prompts("Model & drift ops") == [
+        "Why did the Performance Decay Trigger fire and when?",
+        "Compare Live AUC against the never-retrain baseline",
+        "Which features showed the highest PSI shift at drift onset?",
+        "Summarize the production champion model and Cost-Optimal Cutoff",
+    ]
+
+
+def test_probe_api_connected_checks_ready_then_health(monkeypatch) -> None:
+    """Verify probe_api_connected checks /ready first and falls back to /health."""
+    import httpx
+    from final_project.dashboard.copilot_drawer import probe_api_connected
+
+    probe_api_connected.clear()
+    visited: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int) -> None:
+            self.status_code = status_code
+
+    def fake_get_ready_ok(url: str, timeout: float = 0.6):
+        visited.append(url)
+        return FakeResp(200)
+
+    monkeypatch.setattr(httpx, "get", fake_get_ready_ok)
+    assert probe_api_connected("http://127.0.0.1:8000/") is True
+    assert visited == ["http://127.0.0.1:8000/ready"]
+
+    probe_api_connected.clear()
+    visited.clear()
+
+    def fake_get_fallback_health(url: str, timeout: float = 0.6):
+        visited.append(url)
+        if url.endswith("/ready"):
+            return FakeResp(404)
+        return FakeResp(200)
+
+    monkeypatch.setattr(httpx, "get", fake_get_fallback_health)
+    assert probe_api_connected("http://127.0.0.1:8000") is True
+    assert visited == ["http://127.0.0.1:8000/ready", "http://127.0.0.1:8000/health"]
+
+    probe_api_connected.clear()
+    visited.clear()
+
+    def fake_get_offline(url: str, timeout: float = 0.6):
+        visited.append(url)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", fake_get_offline)
+    assert probe_api_connected("http://127.0.0.1:8000") is False
+    assert visited == ["http://127.0.0.1:8000/ready", "http://127.0.0.1:8000/health"]
+
+
+def test_dispatch_copilot_turn_http_and_in_process_fallback(monkeypatch) -> None:
+    """Verify dispatch_copilot_turn uses POST /chat when API connected and falls back cleanly."""
+    import httpx
+    from final_project.copilot.schemas import ChatRequest, ChatResponse, ProviderAttempt
+    from final_project.dashboard.copilot_drawer import dispatch_copilot_turn
+
+    req = ChatRequest(message="Summarize holdout portfolio risk and net ROI")
+    api_response = ChatResponse(
+        reply_markdown="From FastAPI.",
+        provider_used="gemini",
+        fallback_chain_tried=[ProviderAttempt(provider="gemini", status="ok")],
+        tool_calls=[],
+    )
+    local_response = ChatResponse(
+        reply_markdown="From local service.",
+        provider_used="groq",
+        fallback_chain_tried=[ProviderAttempt(provider="groq", status="ok")],
+        tool_calls=[],
+    )
+
+    class StubService:
+        def __init__(self) -> None:
+            self.calls: list[ChatRequest] = []
+
+        def chat(self, request: ChatRequest) -> ChatResponse:
+            self.calls.append(request)
+            return local_response
+
+    stub_service = StubService()
+    posted: list[tuple[str, dict[str, object], float]] = []
+
+    class FakeHttpResponse:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    def fake_post_ok(url: str, *, json: dict[str, object], timeout: float):
+        posted.append((url, json, timeout))
+        return FakeHttpResponse(200, api_response.model_dump())
+
+    monkeypatch.setattr(httpx, "post", fake_post_ok)
+    res_api = dispatch_copilot_turn(
+        req,
+        use_api=True,
+        api_url="http://127.0.0.1:8000/",
+        service=stub_service,  # type: ignore[arg-type]
+    )
+    assert res_api.reply_markdown == "From FastAPI."
+    assert res_api.provider_used == "gemini"
+    assert posted[0][0] == "http://127.0.0.1:8000/chat"
+    assert posted[0][2] == 30.0
+    assert stub_service.calls == []
+
+    # Network error -> transparent fallback to in-process service
+    def fake_post_error(url: str, *, json: dict[str, object], timeout: float):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(httpx, "post", fake_post_error)
+    res_fallback_err = dispatch_copilot_turn(
+        req,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+        service=stub_service,  # type: ignore[arg-type]
+    )
+    assert res_fallback_err.reply_markdown == "From local service."
+    assert len(stub_service.calls) == 1
+
+    # Non-200 HTTP status -> transparent fallback
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, *, json, timeout: FakeHttpResponse(503, {"detail": "unavailable"}),
+    )
+    res_fallback_503 = dispatch_copilot_turn(
+        req,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+        service=stub_service,  # type: ignore[arg-type]
+    )
+    assert res_fallback_503.reply_markdown == "From local service."
+    assert len(stub_service.calls) == 2
+
+    # Standalone mode (use_api=False) skips HTTP entirely
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("httpx.post should not be called in standalone mode")
+
+    monkeypatch.setattr(httpx, "post", fail_if_called)
+    res_standalone = dispatch_copilot_turn(
+        req,
+        use_api=False,
+        api_url="http://127.0.0.1:8000",
+        service=stub_service,  # type: ignore[arg-type]
+    )
+    assert res_standalone.reply_markdown == "From local service."
+    assert len(stub_service.calls) == 3
+
+
+def test_copilot_drawer_multi_turn_pills_chat_input_artifacts_and_clear(monkeypatch) -> None:
+    """Verify multi-turn render_copilot_drawer_body via AppTest: pills, chat_input, artifacts, and Clear chat."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.copilot.schemas import (
+        ChatRequest,
+        ChatResponse,
+        ProviderAttempt,
+        StructuredPayload,
+        StructuredShapDrivers,
+        StructuredTable,
+        StructuredWhatIfDelta,
+        ToolCallTrace,
+    )
+    from final_project.dashboard import copilot_drawer
+
+    captured_requests: list[ChatRequest] = []
+    plotly_alts: list[str] = []
+
+    def fake_dispatch(req: ChatRequest) -> ChatResponse:
+        captured_requests.append(req)
+        if len(captured_requests) == 1:
+            return ChatResponse(
+                reply_markdown="Customer **7590-VHVEG** is High risk due to Month-to-month contract.",
+                provider_used="gemini",
+                fallback_chain_tried=[ProviderAttempt(provider="gemini", status="ok")],
+                tool_calls=[
+                    ToolCallTrace(
+                        name="explain_customer",
+                        args={"customer_id": "7590-VHVEG"},
+                        summary="Explained 7590-VHVEG (74.2%, High)",
+                        duration_ms=14,
+                    )
+                ],
+                structured_payload=StructuredPayload(
+                    risk_tier="High",
+                    table=StructuredTable(
+                        columns=["customer_id", "churn_prob", "risk_tier"],
+                        rows=[["7590-VHVEG", 0.742, "High"]],
+                    ),
+                    shap_drivers=StructuredShapDrivers(
+                        risk_drivers=[{"feature": "Contract", "shap": 0.18}],
+                        protective_factors=[{"feature": "Tenure Months", "shap": -0.05}],
+                    ),
+                    what_if_delta=StructuredWhatIfDelta(
+                        before_prob=0.742,
+                        after_prob=0.285,
+                        delta_pp=-45.7,
+                        before_tier="High",
+                        after_tier="Medium",
+                    ),
+                ),
+            )
+        return ChatResponse(
+            reply_markdown="Follow-up grounded reply.",
+            provider_used="openrouter",
+            fallback_chain_tried=[ProviderAttempt(provider="openrouter", status="ok")],
+            tool_calls=[],
+        )
+
+    import streamlit as st
+
+    real_plotly_chart = st.plotly_chart
+
+    def spy_plotly_chart(fig, *args, **kwargs):
+        if kwargs.get("alt"):
+            plotly_alts.append(str(kwargs["alt"]))
+        return real_plotly_chart(fig, *args, **kwargs)
+
+    monkeypatch.setattr(st, "plotly_chart", spy_plotly_chart)
+    monkeypatch.setattr(copilot_drawer, "_test_dispatch_hook", fake_dispatch, raising=False)
+
+    at = AppTest.from_string(
+        "import streamlit as st\n"
+        "from final_project.dashboard import copilot_drawer\n"
+        "st.session_state.setdefault('selected_customer_id', '7590-VHVEG')\n"
+        "copilot_drawer.render_copilot_drawer_body("
+        "'Customer triage', dispatch_fn=copilot_drawer._test_dispatch_hook)\n"
+    ).run(timeout=10)
+    assert not at.exception
+    assert any(
+        "Read-only assistant grounded in the 1,409-account holdout cohort and live drift telemetry."
+        in c.value
+        for c in at.caption
+    )
+    assert len(at.pills) == 1
+    assert at.pills[0].options[0] == "Explain why 7590-VHVEG is at risk"
+
+    # Turn 1: select starter pill
+    at.pills[0].select("Explain why 7590-VHVEG is at risk").run(timeout=10)
+    assert not at.exception
+    assert len(captured_requests) == 1
+    assert captured_requests[0].context.active_page == "Customer triage"
+    assert captured_requests[0].context.selected_customer_id == "7590-VHVEG"
+    assert captured_requests[0].history == []
+    assert len(at.pills) == 0  # starter pills cleared after first turn
+    assert len(at.chat_message) == 2
+    markdown_text = "\n".join(m.value for m in at.markdown)
+    assert "Gemini 2.5 Flash" in markdown_text
+    assert "High risk" in markdown_text
+    assert "7590-VHVEG" in markdown_text
+    assert any(s.label == "Tools used (1)" for s in at.status)
+    assert len(at.dataframe) == 1
+    assert len(at.metric) >= 1
+    assert any("Medium risk" in m.value for m in at.markdown)
+    assert len(plotly_alts) == 1
+    assert plotly_alts[0].strip() != ""
+
+    # Turn 2: submit via chat_input and verify history passed
+    at.chat_input[0].set_value("Summarize recommended retention action").run(timeout=10)
+    assert not at.exception
+    assert len(captured_requests) == 2
+    assert len(captured_requests[1].history) == 2
+    assert captured_requests[1].history[0].role == "user"
+    assert captured_requests[1].history[1].role == "assistant"
+    assert len(at.chat_message) == 4
+    assert any("OpenRouter" in m.value for m in at.markdown)
+
+    # Clear chat resets history and restores starter pills
+    clear_btn = next(b for b in at.button if b.key == "copilot_clear_chat")
+    clear_btn.click().run(timeout=10)
+    assert not at.exception
+    assert at.session_state["copilot_messages"] == []
+    assert len(at.pills) == 1
+
+
+def test_copilot_drawer_unavailable_provider_renders_honest_warning(monkeypatch) -> None:
+    """Verify unavailable provider state renders st.warning with setup guidance and tried providers."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.copilot.schemas import ChatRequest, ChatResponse, ProviderAttempt
+    from final_project.dashboard import copilot_drawer
+
+    def unavailable_dispatch(req: ChatRequest) -> ChatResponse:
+        return ChatResponse(
+            reply_markdown="The Operations & Retention Copilot is currently unavailable.",
+            provider_used="unavailable",
+            fallback_chain_tried=[
+                ProviderAttempt(provider="gemini", status="skipped_missing_key"),
+                ProviderAttempt(provider="openrouter", status="skipped_missing_key"),
+                ProviderAttempt(provider="groq", status="skipped_missing_key"),
+            ],
+            tool_calls=[],
+        )
+
+    monkeypatch.setattr(copilot_drawer, "_test_unavailable_hook", unavailable_dispatch, raising=False)
+
+    at = AppTest.from_string(
+        "from final_project.dashboard import copilot_drawer\n"
+        "copilot_drawer.render_copilot_drawer_body("
+        "'Executive overview', dispatch_fn=copilot_drawer._test_unavailable_hook)\n"
+    ).run(timeout=10)
+    assert not at.exception
+
+    at.chat_input[0].set_value("Summarize holdout portfolio risk and net ROI").run(timeout=10)
+    assert not at.exception
+    assert len(at.warning) == 1
+    warn_body = at.warning[0].value
+    assert "GEMINI_API_KEY" in warn_body
+    assert "OPENROUTER_API_KEY" in warn_body
+    assert "GROQ_API_KEY" in warn_body
+    assert "gemini" in warn_body.lower()
+    assert "skipped_missing_key" in warn_body
+    assert any("Unavailable" in m.value for m in at.markdown)
+
+
+def test_copilot_header_controls_and_three_pages_wiring(
+    tmp_path,
+    monkeypatch,
+    synthetic_data_paths,
+    synthetic_model_bundle_dir,
+    synthetic_simulation_artifacts,
+    synthetic_reference_and_live,
+) -> None:
+    """Verify header Copilot button & API/Standalone badge render on all 3 pages and open the drawer."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import copilot_drawer
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_metadata,
+        load_mlflow_runs,
+        load_model_bundle,
+        load_retraining_logs,
+        load_scored_holdout_cohort,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    for fn in (
+        load_clean_dataset,
+        load_model_bundle,
+        load_metadata,
+        load_scored_holdout_cohort,
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+        load_mlflow_runs,
+    ):
+        fn.clear()
+
+    opened_pages: list[str] = []
+    monkeypatch.setattr(copilot_drawer, "open_copilot_drawer", lambda page: opened_pages.append(page))
+
+    # 1. API Connected badge when probe_api_connected is True
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: True)
+    at_connected = AppTest.from_string(
+        "from final_project.dashboard.copilot_drawer import render_copilot_header_controls\n"
+        "render_copilot_header_controls('Executive overview')\n"
+    ).run(timeout=10)
+    assert not at_connected.exception
+    assert any("API Connected" in m.value for m in at_connected.markdown)
+
+    # 2. Standalone badge + Copilot button wired into all 3 pages
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: False)
+    page_cases = [
+        (
+            "Executive overview",
+            "open_copilot_executive_overview",
+            "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
+            "render_kpi_overview_page()\n",
+        ),
+        (
+            "Customer triage",
+            "open_copilot_customer_triage",
+            "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+            "render_retention_triage_page()\n",
+        ),
+        (
+            "Model & drift ops",
+            "open_copilot_model___drift_ops",
+            "from final_project.dashboard.pages.model_ops import render_model_ops_page\n"
+            "render_model_ops_page()\n",
+        ),
+    ]
+
+    for expected_page, expected_key, script in page_cases:
+        opened_pages.clear()
+        at = AppTest.from_string(script).run(timeout=20)
+        assert not at.exception, f"Page {expected_page} raised: {at.exception}"
+        assert any("Standalone" in m.value for m in at.markdown), (
+            f"Expected Standalone badge on {expected_page}"
+        )
+        copilot_btns = [b for b in at.button if b.label == "Copilot"]
+        assert len(copilot_btns) == 1, f"Expected 1 Copilot button on {expected_page}"
+        assert copilot_btns[0].key == expected_key
+        copilot_btns[0].click().run(timeout=20)
+        assert not at.exception
+        assert opened_pages == [expected_page]
+
+
+
+
+
 
 
 
