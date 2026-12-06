@@ -10,7 +10,7 @@ import lzma
 import math
 from pathlib import Path
 from pickle import UnpicklingError
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 import zipfile
 import zlib
@@ -478,11 +478,11 @@ class GroundedROIResult:
 def compute_grounded_holdout_roi(
     cohort_df: pd.DataFrame,
     *,
-    targeting_mode: str = "high_only",
+    targeting_mode: Literal["high_only", "high_and_medium", "top_k"] = "high_only",
     top_k: int | None = None,
     save_rate: float = 0.35,
     offer_cost: float | None = None,
-    value_basis: str = "annualized_revenue",
+    value_basis: Literal["annualized_revenue", "cltv"] = "annualized_revenue",
     scale_full_base: bool = False,
     full_base_multiplier: float = 5.0,
 ) -> GroundedROIResult:

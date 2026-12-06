@@ -130,6 +130,40 @@ class StreamingBatchEngine:
         population = data.iloc[n_ref:].copy()
         return reference, population
 
+    def _safe_split(
+        self,
+        df: pd.DataFrame,
+        target_col: str,
+        test_size: float,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Split df with stratification when feasible, falling back to unstratified shuffle-split."""
+        labels = df[target_col]
+        n_classes = labels.nunique()
+        n_total = len(labels)
+        n_test = int(round(n_total * test_size))
+        n_train = n_total - n_test
+        can_stratify = (
+            n_classes >= 2
+            and int(labels.value_counts().min()) >= 2
+            and n_test >= n_classes
+            and n_train >= n_classes
+        )
+        strat = labels if can_stratify else None
+        try:
+            return train_test_split(
+                df,
+                test_size=test_size,
+                random_state=self.config.random_state,
+                stratify=strat,
+            )
+        except ValueError:
+            return train_test_split(
+                df,
+                test_size=test_size,
+                random_state=self.config.random_state,
+                stratify=None,
+            )
+
     def prepare_disjoint_splits(
         self,
         features: pd.DataFrame,
@@ -141,6 +175,13 @@ class StreamingBatchEngine:
         population split so Week-0 model fitting, PSI reference, and streaming batches share
         0% customer_id overlap. Falls back to unstratified shuffle-split when class counts
         are too small for stratification.
+        ALTERNATIVES CONSIDERED:
+        - Reusing the pre-trained production artifact directly (fitted on 80% of the same dataset).
+        - Fitting Week-0 on the first N streaming weeks after labels arrive.
+        WHY NOT PICKED:
+        - Reusing an artifact fitted on overlapping rows inflates pre-drift AUC via in-sample
+          memorization and triggers false retrains on unseen drifted batches.
+        - Fitting on early streaming weeks delays monitoring and couples Week-0 quality to label lag.
         """
         data = pd.concat(
             [features.reset_index(drop=True), target.reset_index(drop=True)], axis=1
@@ -148,53 +189,9 @@ class StreamingBatchEngine:
         data["customer_id"] = data.index.astype(str)
 
         y_col = "Churn Value"
-        y = data[y_col]
-
-        def _can_stratify(labels: pd.Series, test_size: float) -> bool:
-            if labels.nunique() < 2:
-                return False
-            counts = labels.value_counts()
-            if int(counts.min()) < 2:
-                return False
-            n_total = len(labels)
-            n_test = int(round(n_total * test_size))
-            n_train = n_total - n_test
-            n_classes = labels.nunique()
-            return n_test >= n_classes and n_train >= n_classes
-
-        strat1 = y if _can_stratify(y, self.config.baseline_frac) else None
-        try:
-            remaining, baseline = train_test_split(
-                data,
-                test_size=self.config.baseline_frac,
-                random_state=self.config.random_state,
-                stratify=strat1,
-            )
-        except ValueError:
-            remaining, baseline = train_test_split(
-                data,
-                test_size=self.config.baseline_frac,
-                random_state=self.config.random_state,
-                stratify=None,
-            )
-
+        remaining, baseline = self._safe_split(data, y_col, self.config.baseline_frac)
         ref_rel_frac = self.config.reference_frac / (1.0 - self.config.baseline_frac)
-        y_rem = remaining[y_col]
-        strat2 = y_rem if _can_stratify(y_rem, ref_rel_frac) else None
-        try:
-            population, reference = train_test_split(
-                remaining,
-                test_size=ref_rel_frac,
-                random_state=self.config.random_state,
-                stratify=strat2,
-            )
-        except ValueError:
-            population, reference = train_test_split(
-                remaining,
-                test_size=ref_rel_frac,
-                random_state=self.config.random_state,
-                stratify=None,
-            )
+        population, reference = self._safe_split(remaining, y_col, ref_rel_frac)
 
         return (
             baseline.reset_index(drop=True).copy(),
@@ -434,6 +431,14 @@ class SimulationRunner:
         # DECISION: Fit independent clean clones for never-retrain and adaptive-retrain on the
         # disjoint 30% Week-0 baseline so both start identically with 0% overlap against streaming
         # batches and the 15% static PSI reference.
+        # ALTERNATIVES CONSIDERED:
+        # - Sharing the already-fitted production model artifact as the Week-0 baseline.
+        # - Evaluating the retrained model on the same batch immediately after retraining on it.
+        # WHY NOT PICKED:
+        # - The production artifact was trained on overlapping customers, causing in-sample leakage
+        #   and an apples-to-oranges comparison against adaptive retrains.
+        # - Post-retrain scoring on just-seen rows leaks training labels; strict prequential
+        #   (test-then-train) scoring below keeps Live AUC honest.
         model_never = self._fit_week0_baseline(base_production_model, baseline, feature_cols)
         model_retrain = self._fit_week0_baseline(base_production_model, baseline, feature_cols)
 
