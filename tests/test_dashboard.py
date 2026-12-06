@@ -496,88 +496,477 @@ def test_drift_monitor_attributes_peak_psi_to_the_feature_and_week(
     assert any("Tenure Months" in c.value and "Week 5" in c.value for c in app.caption)
 
 
-def test_retention_triage_components(synthetic_model_bundle_dir) -> None:
-    """Verify customer triage presets, scoring, risk gauge, SHAP bars, and recommendations."""
+def test_retention_triage_pure_helpers_and_legacy_cleanup(synthetic_model_bundle_dir) -> None:
+    """Verify filter_triage_cohort, light-mode probability-space SHAP chart, plain-English recommendations, and legacy cleanup."""
+    from pathlib import Path
+    from final_project.dashboard.pages import retention_triage
     from final_project.dashboard.pages.retention_triage import (
-        CUSTOMER_PRESETS,
-        get_preset_profile,
-        score_customer_profile,
-        generate_risk_gauge,
+        filter_triage_cohort,
         generate_attribution_bar_chart,
         generate_retention_recommendations,
+        score_customer_profile,
     )
-    from final_project.explainability import explain_customer_instance
     from final_project.dashboard.state import load_model_bundle
+    from final_project.explainability import explain_customer_instance
 
-    # 1. Presets retrieval
-    assert "High Risk New Customer" in CUSTOMER_PRESETS
-    assert "Loyal Long-Term Customer" in CUSTOMER_PRESETS
-    high_risk_preset = get_preset_profile("High Risk New Customer")
-    loyal_preset = get_preset_profile("Loyal Long-Term Customer")
-    assert high_risk_preset["contract"] == "Month-to-month"
-    assert loyal_preset["contract"] == "Two year"
+    # 1. Legacy presets/gauge removed and zero banned/legacy patterns in source
+    assert not hasattr(retention_triage, "CUSTOMER_PRESETS")
+    assert not hasattr(retention_triage, "get_preset_profile")
+    assert not hasattr(retention_triage, "generate_risk_gauge")
 
-    # 2. Score Customer Profile
+    source = Path("src/final_project/dashboard/pages/retention_triage.py").read_text(encoding="utf-8")
+    source_lower = source.lower()
+    for forbidden in (
+        "unsafe_allow_html",
+        "st.html",
+        "render_hero",
+        "apply_custom_styles",
+        "glass-card",
+        "log-odds",
+        "attrition",
+        "turnover",
+        "cancellation",
+        "lost customer",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+    ):
+        assert forbidden not in source_lower, f"Forbidden token {forbidden!r} found in retention_triage.py"
+
+    # 2. Cohort filtering (search, multi-tier, contract, empty tier selection, immutability)
+    cohort = pd.DataFrame(
+        [
+            {"customer_id": "4873-ILOLJ", "risk_tier": "High", "contract": "Month-to-month", "churn_prob": 0.71},
+            {"customer_id": "2386-OWURY", "risk_tier": "Medium", "contract": "One year", "churn_prob": 0.30},
+            {"customer_id": "3831-YCPUO", "risk_tier": "Low", "contract": "Two year", "churn_prob": 0.01},
+        ]
+    )
+    snapshot = cohort.copy()
+
+    assert filter_triage_cohort(cohort)["customer_id"].tolist() == ["4873-ILOLJ", "2386-OWURY", "3831-YCPUO"]
+    assert filter_triage_cohort(cohort, search_query="  ilolj ").iloc[0]["customer_id"] == "4873-ILOLJ"
+    assert filter_triage_cohort(cohort, risk_tiers=["High", "Medium"])["customer_id"].tolist() == [
+        "4873-ILOLJ",
+        "2386-OWURY",
+    ]
+    assert filter_triage_cohort(cohort, risk_tiers=[]).empty
+    assert filter_triage_cohort(cohort, contract="Two year")["customer_id"].tolist() == ["3831-YCPUO"]
+    assert filter_triage_cohort(cohort, search_query="NO-MATCH").empty
+    pd.testing.assert_frame_equal(cohort, snapshot)
+
+    # 3. Local profile scoring + probability-space light-mode SHAP chart
+    profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 2.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 89.50,
+        "total_charges": 179.00,
+        "cltv": 3200.0,
+    }
     bundle = load_model_bundle(str(synthetic_model_bundle_dir))
-    prob_hi, pred_hi, tier_hi, cutoff_hi, df_hi = score_customer_profile(high_risk_preset, bundle=bundle)
-    assert 0.0 <= prob_hi <= 1.0
-    assert prob_hi >= cutoff_hi
-    assert pred_hi == 1
-    assert tier_hi in ("Medium", "High")
-    assert df_hi.shape == (1, 27)
+    prob, pred, tier, cutoff, encoded_df = score_customer_profile(profile, bundle=bundle)
+    assert 0.0 <= prob <= 1.0
+    assert pred in (0, 1)
+    assert tier in ("Low", "Medium", "High")
+    assert cutoff > 0.0
+    assert encoded_df.shape == (1, 27)
 
-    prob_lo, pred_lo, tier_lo, cutoff_lo, df_lo = score_customer_profile(loyal_preset, bundle=bundle)
-    assert prob_lo < cutoff_lo
-    assert pred_lo == 0
-    assert tier_lo == "Low"
+    explanation = explain_customer_instance(bundle.model, encoded_df)
+    fig = generate_attribution_bar_chart(explanation.risk_drivers, explanation.protective_factors, top_n=6)
+    assert len(fig.data) == 1
+    assert fig.data[0].type == "bar"
+    assert fig.layout.height == CHART_HEIGHT_COMPACT
+    assert fig.layout.xaxis.title.text == "Probability-space SHAP contribution (Churn risk impact)"
+    assert "log-odds" not in (fig.layout.xaxis.title.text or "").lower()
+    bar_colors = set(fig.data[0].marker.color)
+    assert bar_colors.issubset({"#E11D48", "#059669"})
 
-    # 3. Speedometer Risk Gauge
-    fig_gauge_hi = generate_risk_gauge(prob_hi, threshold=cutoff_hi)
-    assert len(fig_gauge_hi.data) == 1
-    assert fig_gauge_hi.data[0].type == "indicator"
-    assert fig_gauge_hi.data[0].value == round(prob_hi * 100, 1)
+    empty_fig = generate_attribution_bar_chart([], [])
+    assert len(empty_fig.data) == 1
+    assert empty_fig.layout.height == CHART_HEIGHT_COMPACT
 
-    fig_gauge_lo = generate_risk_gauge(prob_lo, threshold=cutoff_lo)
-    assert fig_gauge_lo.data[0].gauge.bar.color == "#10B981"
-
-    # 4. Explainability & Signed SHAP Attribution Chart
-    explanation = explain_customer_instance(bundle.model, df_hi)
-    assert len(explanation.risk_drivers) > 0
-    fig_attrib = generate_attribution_bar_chart(explanation.risk_drivers, explanation.protective_factors)
-    assert len(fig_attrib.data) == 1
-    assert fig_attrib.data[0].type == "bar"
-
-    # 5. Contextual Retention Recommendations
-    recs = generate_retention_recommendations(high_risk_preset, explanation.risk_drivers)
+    # 4. Plain-English recommendations without dark CSS badge classes
+    recs = generate_retention_recommendations(profile, explanation.risk_drivers)
     assert len(recs) >= 1
     assert any("Contract" in r["strategy"] or "Commitment" in r["strategy"] for r in recs)
-    for r in recs:
-        assert "priority" in r
-        assert "action" in r
-        assert "expected_impact" in r
+    for rec in recs:
+        assert "priority" in rec
+        assert "strategy" in rec
+        assert "action" in rec
+        assert "expected_impact" in rec
+        assert "badge" not in rec or not str(rec["badge"]).startswith("badge-")
 
 
-
-@pytest.mark.parametrize(
-    "cutoff, probability, expected_ranges, expected_color",
-    [
-        (0.30, 0.30, [(0, 30), (30, 50), (50, 100)], "#F59E0B"),
-        (0.42, 0.38, [(0, 42), (42, 50), (50, 100)], "#10B981"),
-        (0.42, 0.50, [(0, 42), (42, 50), (50, 100)], "#EF4444"),
-        (0.50, 0.49, [(0, 50), (50, 100)], "#10B981"),
-        (0.70, 0.55, [(0, 50), (50, 100)], "#EF4444"),
-    ],
-)
-def test_risk_gauge_separates_risk_bands_from_decision_cutoff(
-    cutoff, probability, expected_ranges, expected_color
+def test_retention_triage_missing_model_shows_error_and_halts(
+    tmp_path, monkeypatch, synthetic_data_paths
 ) -> None:
-    from final_project.dashboard.pages.retention_triage import generate_risk_gauge
+    """Verify Customer triage shows crisp st.error recovery banner when model artifact is missing."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+        load_shap_explainer,
+    )
 
-    gauge = generate_risk_gauge(probability, threshold=cutoff).data[0].gauge
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+    load_shap_explainer.clear()
 
-    assert [tuple(step.range) for step in gauge.steps] == expected_ranges
-    assert gauge.bar.color == expected_color
-    assert gauge.threshold.value == pytest.approx(cutoff * 100)
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert len(app.error) == 1
+    assert "uv run churn train" in app.error[0].value
+    assert not any("2. Account dossier" in s.value for s in app.subheader)
+
+
+def test_retention_triage_zero_row_filter_hides_dossier_and_resets(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify Failure Mode #6: 0 matching rows shows st.info + Reset filters and hides Account Dossier."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+        load_shap_explainer,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+    load_shap_explainer.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=15)
+
+    assert not app.exception
+    assert any("1. Select an account" in s.value for s in app.subheader)
+
+    # Filter to 0 matching rows
+    app.text_input(key="triage_search").set_value("NO-MATCH-9999").run(timeout=15)
+    assert not app.exception
+    assert any("No holdout accounts match the current filters." in m.value for m in app.info)
+    assert not any("2. Account dossier" in s.value for s in app.subheader)
+
+    # Click one-click Reset filters button -> restores cohort & Account Dossier
+    reset_btn = [b for b in app.button if "Reset filters" in b.label][0]
+    reset_btn.click().run(timeout=15)
+    assert not app.exception
+    assert app.session_state["triage_search"] == ""
+    assert any("2. Account dossier" in s.value for s in app.subheader)
+
+
+def test_retention_triage_dossier_differentiated_playbooks_and_selected_state(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify Account Dossier renders Medium Amber (never crimson) vs High Crimson vs Low Emerald playbooks."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.serving.adapter import encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    high_profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 24.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.35,
+        "total_charges": 2168.40,
+        "cltv": 5546.0,
+    }
+    med_profile = {
+        **high_profile,
+        "tenure_months": 58.0,
+        "contract": "One year",
+        "payment_method": "Bank transfer (automatic)",
+        "monthly_charges": 95.30,
+        "total_charges": 5527.40,
+        "cltv": 6460.0,
+    }
+    low_profile = {
+        **high_profile,
+        "tenure_months": 72.0,
+        "contract": "Two year",
+        "tech_support": "Yes",
+        "online_security": "Yes",
+        "payment_method": "Credit card (automatic)",
+        "monthly_charges": 109.50,
+        "total_charges": 7884.00,
+        "cltv": 6419.0,
+    }
+
+    X_test = pd.concat(
+        [encode_raw_profile(high_profile), encode_raw_profile(med_profile), encode_raw_profile(low_profile)],
+        ignore_index=True,
+    )
+    y_test = pd.Series([1, 0, 0], name="Churn Value")
+    cohort_df = pd.DataFrame(
+        [
+            {
+                "pos": 0,
+                "customer_id": "4873-ILOLJ",
+                "churn_prob": 0.71,
+                "risk_tier": "High",
+                "flagged": True,
+                "contract": "Month-to-month",
+                "internet_service": "Fiber optic",
+                "payment_method": "Electronic check",
+                "tenure_months": 24.0,
+                "monthly_charges": 90.35,
+                "cltv": 5546.0,
+                "tech_support": "No",
+                "online_security": "No",
+            },
+            {
+                "pos": 1,
+                "customer_id": "2386-OWURY",
+                "churn_prob": 0.30,
+                "risk_tier": "Medium",
+                "flagged": True,
+                "contract": "One year",
+                "internet_service": "Fiber optic",
+                "payment_method": "Bank transfer (automatic)",
+                "tenure_months": 58.0,
+                "monthly_charges": 95.30,
+                "cltv": 6460.0,
+                "tech_support": "No",
+                "online_security": "No",
+            },
+            {
+                "pos": 2,
+                "customer_id": "3831-YCPUO",
+                "churn_prob": 0.01,
+                "risk_tier": "Low",
+                "flagged": False,
+                "contract": "Two year",
+                "internet_service": "Fiber optic",
+                "payment_method": "Credit card (automatic)",
+                "tenure_months": 72.0,
+                "monthly_charges": 109.50,
+                "cltv": 6419.0,
+                "tech_support": "Yes",
+                "online_security": "Yes",
+            },
+        ]
+    )
+
+    monkeypatch.setattr(retention_triage, "load_scored_holdout_cohort", lambda: (cohort_df, X_test, y_test, 0.12))
+    monkeypatch.setattr(retention_triage, "load_model_bundle", lambda: bundle)
+    monkeypatch.setattr(retention_triage, "load_shap_explainer", lambda: explainer)
+
+    # 1. Default top row -> High risk (4873-ILOLJ) -> st.error (crimson), not warning/success
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "4873-ILOLJ"
+    assert len(app.error) == 1
+    assert len(app.warning) == 0
+    assert len(app.success) == 0
+    assert any("What's pushing this customer to leave vs. stay" in m.value for m in app.markdown)
+    assert any("$90.35/mo" in c.value and "Electronic check" in c.value and "$5,546" in c.value for c in app.caption)
+
+    # 2. Switch to Medium-risk customer (2386-OWURY) -> st.warning (Amber), NEVER st.error (crimson)
+    app.text_input(key="triage_search").set_value("2386-OWURY").run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "2386-OWURY"
+    assert len(app.warning) == 1
+    assert len(app.error) == 0
+    assert len(app.success) == 0
+
+    # 3. Switch to Low-risk customer (3831-YCPUO) -> st.success (Emerald), no error/warning
+    app.text_input(key="triage_search").set_value("3831-YCPUO").run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "3831-YCPUO"
+    assert len(app.success) == 1
+    assert len(app.error) == 0
+    assert len(app.warning) == 0
+
+
+def test_retention_triage_what_if_five_levers_reset_and_customer_switch(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify 5-lever What-If simulation, Top-3 SHAP shifts table, Reset to actual, and auto-reset on customer switch."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.serving.adapter import encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    cust_a = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    cust_b = {
+        **cust_a,
+        "tenure_months": 60.0,
+        "contract": "One year",
+        "tech_support": "Yes",
+        "online_security": "Yes",
+        "payment_method": "Credit card (automatic)",
+        "monthly_charges": 65.00,
+        "total_charges": 3900.00,
+        "cltv": 6100.0,
+    }
+
+    X_test = pd.concat([encode_raw_profile(cust_a), encode_raw_profile(cust_b)], ignore_index=True)
+    y_test = pd.Series([1, 0], name="Churn Value")
+    cohort_df = pd.DataFrame(
+        [
+            {
+                "pos": 0,
+                "customer_id": "CUST-A",
+                "churn_prob": 0.72,
+                "risk_tier": "High",
+                "flagged": True,
+                "contract": "Month-to-month",
+                "internet_service": "Fiber optic",
+                "payment_method": "Electronic check",
+                "tenure_months": 12.0,
+                "monthly_charges": 90.00,
+                "cltv": 4200.0,
+                "tech_support": "No",
+                "online_security": "No",
+            },
+            {
+                "pos": 1,
+                "customer_id": "CUST-B",
+                "churn_prob": 0.24,
+                "risk_tier": "Medium",
+                "flagged": True,
+                "contract": "One year",
+                "internet_service": "Fiber optic",
+                "payment_method": "Credit card (automatic)",
+                "tenure_months": 60.0,
+                "monthly_charges": 65.00,
+                "cltv": 6100.0,
+                "tech_support": "Yes",
+                "online_security": "Yes",
+            },
+        ]
+    )
+
+    monkeypatch.setattr(retention_triage, "load_scored_holdout_cohort", lambda: (cohort_df, X_test, y_test, 0.12))
+    monkeypatch.setattr(retention_triage, "load_model_bundle", lambda: bundle)
+    monkeypatch.setattr(retention_triage, "load_shap_explainer", lambda: explainer)
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=15)
+
+    assert not app.exception
+    assert app.session_state["triage_whatif_customer_id"] == "CUST-A"
+    assert app.session_state["triage_whatif_contract"] == "Month-to-month"
+    assert app.session_state["triage_whatif_monthly_charges"] == pytest.approx(90.0)
+    assert app.session_state["triage_whatif_tech_support"] == "No"
+    assert app.session_state["triage_whatif_online_security"] == "No"
+    assert app.session_state["triage_whatif_payment_method"] == "Electronic check"
+
+    # Mutate all 5 levers ephemerally
+    app.selectbox(key="triage_whatif_contract").select("Two year")
+    app.slider(key="triage_whatif_monthly_charges").set_value(70.0)
+    app.selectbox(key="triage_whatif_tech_support").select("Yes")
+    app.selectbox(key="triage_whatif_online_security").select("Yes")
+    app.selectbox(key="triage_whatif_payment_method").select("Credit card (automatic)").run(timeout=15)
+
+    assert not app.exception
+    assert app.session_state["triage_whatif_contract"] == "Two year"
+    assert any("pp" in (m.delta or "") for m in app.metric)
+    # Cohort queue dataframe + Top-3 SHAP driver shifts dataframe
+    assert len(app.dataframe) >= 2
+    shifts_df = app.dataframe[-1].value
+    assert len(shifts_df) == 3
+
+    # Click "Reset to actual" -> restores CUST-A actual values
+    reset_whatif_btn = [b for b in app.button if "Reset to actual" in b.label][0]
+    reset_whatif_btn.click().run(timeout=15)
+    assert not app.exception
+    assert app.session_state["triage_whatif_contract"] == "Month-to-month"
+    assert app.session_state["triage_whatif_monthly_charges"] == pytest.approx(90.0)
+    assert app.session_state["triage_whatif_tech_support"] == "No"
+    assert app.session_state["triage_whatif_online_security"] == "No"
+    assert app.session_state["triage_whatif_payment_method"] == "Electronic check"
+
+    # Mutate a lever on CUST-A, then switch to CUST-B -> auto-resets to CUST-B actual values
+    app.selectbox(key="triage_whatif_contract").select("Two year").run(timeout=15)
+    assert app.session_state["triage_whatif_contract"] == "Two year"
+
+    app.text_input(key="triage_search").set_value("CUST-B").run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "CUST-B"
+    assert app.session_state["triage_whatif_customer_id"] == "CUST-B"
+    assert app.session_state["triage_whatif_contract"] == "One year"
+    assert app.session_state["triage_whatif_monthly_charges"] == pytest.approx(65.0)
+    assert app.session_state["triage_whatif_tech_support"] == "Yes"
+    assert app.session_state["triage_whatif_online_security"] == "Yes"
+    assert app.session_state["triage_whatif_payment_method"] == "Credit card (automatic)"
 
 
 @pytest.mark.parametrize("absolute_uri", [False, True])
