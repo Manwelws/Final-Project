@@ -1,4 +1,15 @@
-from final_project.domain import CostMatrix, DriftPolicy, RetrainingPolicy
+import pytest
+
+from final_project.domain import (
+    HIGH_RISK_THRESHOLD,
+    RISK_TIER_PLAYBOOKS,
+    CostMatrix,
+    DriftPolicy,
+    RetrainingPolicy,
+    RiskTierPlaybook,
+    classify_risk,
+    get_risk_playbook,
+)
 
 
 def test_cost_matrix_defaults_and_loss_calculation():
@@ -95,3 +106,46 @@ def test_retraining_policy_sample_weights():
     assert round(weights[1], 4) == 0.85
     # Week 3: age 2 -> 0.85^2 = 0.7225
     assert round(weights[2], 4) == 0.7225
+
+
+def test_risk_tier_classification_and_playbooks():
+    assert HIGH_RISK_THRESHOLD == 0.50
+    assert classify_risk(0.05, 0.12) == "Low"
+    assert classify_risk(0.12, 0.12) == "Medium"
+    assert classify_risk(0.49, 0.12) == "Medium"
+    assert classify_risk(0.50, 0.12) == "High"
+
+    assert set(RISK_TIER_PLAYBOOKS.keys()) == {"Low", "Medium", "High"}
+
+    low = get_risk_playbook("Low")
+    med = get_risk_playbook("Medium")
+    high = get_risk_playbook("High")
+
+    assert isinstance(low, RiskTierPlaybook)
+    assert low.label == "Low risk"
+    assert low.badge_color == "green"
+    assert low.hex_color == "#059669"
+    assert low.action_title == "Monitor / Loyalty Track"
+    assert low.action_summary == "No paid intervention required; continue standard loyalty engagement."
+
+    assert med.label == "Medium risk"
+    assert med.badge_color == "orange"
+    assert med.badge_color != "red"
+    assert med.hex_color == "#D97706"
+    assert med.action_title == "Elevated Risk — Automated Outreach"
+    assert (
+        med.action_summary
+        == "Trigger low-touch automated retention campaign ($20 soft offer / self-serve upgrade nudge)."
+    )
+
+    assert high.label == "High risk"
+    assert high.badge_color == "red"
+    assert high.hex_color == "#E11D48"
+    assert high.action_title == "High-Touch Specialist Save"
+    assert (
+        high.action_summary
+        == "Escalate to retention specialist call with targeted contract or service-bundle save offer."
+    )
+
+    with pytest.raises(ValueError, match="Unknown risk tier"):
+        get_risk_playbook("Critical")

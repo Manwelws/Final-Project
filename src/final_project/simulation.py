@@ -5,11 +5,13 @@ from pathlib import Path
 from typing import Any
 import json
 import logging
+import shutil
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
 from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import train_test_split
 
 from final_project.drift import (
     compute_dataset_psi,
@@ -34,8 +36,9 @@ class SimulationConfig:
     returning_frac: float = 0.20
     auc_drop_threshold: float = 0.05
     min_labels_for_retrain: int = 200
+    baseline_frac: float = 0.30
     reference_frac: float = 0.15
-    recent_window_weeks: int = 2
+    recent_window_weeks: int = 1
     sample_decay_rate: float = 0.85
     random_state: int = 42
 
@@ -49,6 +52,8 @@ class SimulationRunResults:
     final_never_retrain_auc: float | None
     final_retrain_auc_recent: float | None
     artifacts_saved: bool
+    final_never_retrain_auc_live: float | None = None
+    psi_matrix: pd.DataFrame | None = None
 
 
 class DualDriftMonitor:
@@ -81,6 +86,7 @@ class DualDriftMonitor:
             "psi_mean": psi_mean,
             "psi_max": psi_max,
             "psi_status": psi_status,
+            "feature_psi": psi_results["feature_psi"],
         }
 
     def check_decay(
@@ -123,6 +129,75 @@ class StreamingBatchEngine:
         reference = data.iloc[:n_ref].copy()
         population = data.iloc[n_ref:].copy()
         return reference, population
+
+    def _safe_split(
+        self,
+        df: pd.DataFrame,
+        target_col: str,
+        test_size: float,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Split df with stratification when feasible, falling back to unstratified shuffle-split."""
+        labels = df[target_col]
+        n_classes = labels.nunique()
+        n_total = len(labels)
+        n_test = int(round(n_total * test_size))
+        n_train = n_total - n_test
+        can_stratify = (
+            n_classes >= 2
+            and int(labels.value_counts().min()) >= 2
+            and n_test >= n_classes
+            and n_train >= n_classes
+        )
+        strat = labels if can_stratify else None
+        try:
+            return train_test_split(
+                df,
+                test_size=test_size,
+                random_state=self.config.random_state,
+                stratify=strat,
+            )
+        except ValueError:
+            return train_test_split(
+                df,
+                test_size=test_size,
+                random_state=self.config.random_state,
+                stratify=None,
+            )
+
+    def prepare_disjoint_splits(
+        self,
+        features: pd.DataFrame,
+        target: pd.DataFrame,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Partition dataset into disjoint (baseline, reference, population) via stratified split.
+
+        DECISION: Use a 3-way disjoint 30% baseline / 15% static reference / 55% streaming
+        population split so Week-0 model fitting, PSI reference, and streaming batches share
+        0% customer_id overlap. Falls back to unstratified shuffle-split when class counts
+        are too small for stratification.
+        ALTERNATIVES CONSIDERED:
+        - Reusing the pre-trained production artifact directly (fitted on 80% of the same dataset).
+        - Fitting Week-0 on the first N streaming weeks after labels arrive.
+        WHY NOT PICKED:
+        - Reusing an artifact fitted on overlapping rows inflates pre-drift AUC via in-sample
+          memorization and triggers false retrains on unseen drifted batches.
+        - Fitting on early streaming weeks delays monitoring and couples Week-0 quality to label lag.
+        """
+        data = pd.concat(
+            [features.reset_index(drop=True), target.reset_index(drop=True)], axis=1
+        )
+        data["customer_id"] = data.index.astype(str)
+
+        y_col = "Churn Value"
+        remaining, baseline = self._safe_split(data, y_col, self.config.baseline_frac)
+        ref_rel_frac = self.config.reference_frac / (1.0 - self.config.baseline_frac)
+        population, reference = self._safe_split(remaining, y_col, ref_rel_frac)
+
+        return (
+            baseline.reset_index(drop=True).copy(),
+            reference.reset_index(drop=True).copy(),
+            population.reset_index(drop=True).copy(),
+        )
 
     def build_weekly_batches(self, population: pd.DataFrame) -> list[pd.DataFrame]:
         """Partition population into weekly streams with hybrid returning customer overlap."""
@@ -289,14 +364,22 @@ class SimulationRunner:
                 self.drift_dir,
             ]:
                 d.mkdir(parents=True, exist_ok=True)
+
+            # Clean stale week_* retraining directories and live CSVs from prior runs
+            for stale_dir in self.retraining_dir.glob("week_*"):
+                if stale_dir.is_dir():
+                    shutil.rmtree(stale_dir)
+            for live_subdir in (live_feat_dir, live_label_dir, live_pend_dir):
+                for stale_csv in live_subdir.glob("week_*.csv"):
+                    stale_csv.unlink()
         return live_feat_dir, live_label_dir, live_pend_dir
 
-    def _prepare_stream(self) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
-        """Load features, partition reference/population, and inject weekly drift."""
+    def _prepare_stream(self) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
+        """Load features, partition disjoint baseline/reference/population, and inject weekly drift."""
         X, y_series = load_features_and_target(self.data_dir)
         y = pd.DataFrame({"Churn Value": y_series})
 
-        reference, population = self.engine.prepare_population_and_reference(X, y)
+        baseline, reference, population = self.engine.prepare_disjoint_splits(X, y)
 
         if self.save_artifacts:
             reference.to_csv(self.reference_dir / "X_reference.csv", index=False)
@@ -304,8 +387,9 @@ class SimulationRunner:
                 self.reference_dir / "y_reference.csv", index=False
             )
 
-        self._log(f"Population size: {len(population)}")
+        self._log(f"Baseline (Week-0) size: {len(baseline)}")
         self._log(f"Reference set size: {len(reference)}")
+        self._log(f"Streaming population size: {len(population)}")
 
         weekly_batches = self.engine.build_weekly_batches(population)
         weekly_batches = self.engine.inject_drift(weekly_batches)
@@ -316,48 +400,56 @@ class SimulationRunner:
 
         meta_cols = ["customer_id", "Churn Value", "feature_available_week", "label_release_week"]
         feature_cols = [c for c in master.columns if c not in meta_cols]
-        return reference, master, feature_cols
+        return baseline, reference, master, feature_cols
 
-    def _fit_never_retrain_baseline(
+    def _fit_week0_baseline(
         self,
         base_production_model: Any,
-        master: pd.DataFrame,
+        baseline: pd.DataFrame,
         feature_cols: list[str],
     ) -> Any:
-        """Fit static never-retrain baseline on pre-drift released data."""
-        never_retrain_data = master[
-            master["label_release_week"] < self.config.drift_start_week
-        ].copy()
-
-        if len(never_retrain_data) > 0:
-            X_nr = never_retrain_data[feature_cols]
-            y_nr = never_retrain_data["Churn Value"].values
-            model_never = clone(base_production_model)
-            model_never.fit(X_nr, y_nr)
-            self._log(
-                f"\nNever-retrain baseline fitted on {len(never_retrain_data)} samples "
-                f"(weeks 1-{self.config.drift_start_week - 1})"
-            )
+        """Clone and fit the production estimator on the disjoint Week-0 baseline partition."""
+        model = clone(base_production_model)
+        if len(baseline) > 0:
+            X_base = baseline[feature_cols]
+            y_base = baseline["Churn Value"].values
+            model.fit(X_base, y_base)
+            self._log(f"Week-0 baseline fitted on {len(baseline)} disjoint samples")
         else:
-            model_never = clone(base_production_model)
-            self._log("WARNING: Using base production model directly for never-retrain baseline")
-        return model_never
+            self._log("WARNING: Empty baseline split; returning unfitted clone")
+        return model
 
     def run(self) -> SimulationRunResults:
-        """Run the multi-week streaming simulation."""
+        """Run the multi-week streaming simulation with strict prequential scoring."""
         base_production_model = self._resolve_base_model()
         live_feat_dir, live_label_dir, live_pend_dir = self._setup_directories()
-        reference, master, feature_cols = self._prepare_stream()
+        baseline, reference, master, feature_cols = self._prepare_stream()
 
         X_ref = reference[feature_cols].copy()
         y_ref = reference["Churn Value"].values
 
-        model_never = self._fit_never_retrain_baseline(base_production_model, master, feature_cols)
-        model_retrain: Any | None = None
-        auc_never: float | None = None
+        # DECISION: Fit independent clean clones for never-retrain and adaptive-retrain on the
+        # disjoint 30% Week-0 baseline so both start identically with 0% overlap against streaming
+        # batches and the 15% static PSI reference.
+        # ALTERNATIVES CONSIDERED:
+        # - Sharing the already-fitted production model artifact as the Week-0 baseline.
+        # - Evaluating the retrained model on the same batch immediately after retraining on it.
+        # WHY NOT PICKED:
+        # - The production artifact was trained on overlapping customers, causing in-sample leakage
+        #   and an apples-to-oranges comparison against adaptive retrains.
+        # - Post-retrain scoring on just-seen rows leaks training labels; strict prequential
+        #   (test-then-train) scoring below keeps Live AUC honest.
+        model_never = self._fit_week0_baseline(base_production_model, baseline, feature_cols)
+        model_retrain = self._fit_week0_baseline(base_production_model, baseline, feature_cols)
+
+        auc_never_ref: float | None = None
+        auc_never_live: float | None = None
+        auc_ret_recent: float | None = None
 
         drift_metrics: list[dict[str, Any]] = []
         retrained_weeks: list[int] = []
+        weekly_psi: dict[str, dict[str, float]] = {}
+        prequential_history: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
         for week in range(1, self.config.n_weeks + 1):
             self._log(f"\n{'='*60}\nSIMULATION WEEK {week}\n{'='*60}")
@@ -378,6 +470,8 @@ class SimulationRunner:
             psi_mean = psi_info["psi_mean"]
             psi_max = psi_info["psi_max"]
             psi_status = psi_info["psi_status"]
+            if "feature_psi" in psi_info:
+                weekly_psi[f"Week {week}"] = psi_info["feature_psi"]
             self._log(f"  Unsupervised Drift Monitor (PSI): mean={psi_mean:.4f}, max={psi_max:.4f} [{psi_status}]")
 
             # 3. Release delayed labels
@@ -393,12 +487,13 @@ class SimulationRunner:
                         pending_file.unlink()
                 self._log(f"  Labels released for week {release_week}")
 
-            # 4. Check available labeled data
+            # 4. Check available labeled data and newly released batch
             labeled_data = master[master["label_release_week"] <= week].copy()
+            released_batch = master[master["label_release_week"] == week].copy()
             n_labeled = len(labeled_data)
-            self._log(f"  Labeled samples available: {n_labeled}")
+            self._log(f"  Labeled samples available: {n_labeled} (newly released: {len(released_batch)})")
 
-            if n_labeled < self.config.min_labels_for_retrain:
+            if len(released_batch) == 0 or n_labeled < self.config.min_labels_for_retrain:
                 self._log("  Not enough labeled data to train/evaluate yet.")
                 drift_metrics.append({
                     "week": week,
@@ -407,74 +502,71 @@ class SimulationRunner:
                     "psi_max": round(psi_max, 4),
                     "psi_status": psi_status,
                     "never_retrain_auc_reference": None,
+                    "never_retrain_auc_live": None,
                     "retrain_model_auc_recent": None,
+                    "best_retrain_auc": None,
                     "retrained": False,
                     "trigger_reason": "awaiting label release",
                 })
                 continue
 
-            X_avail = labeled_data[feature_cols]
-            y_avail = labeled_data["Churn Value"].values
+            # 5. Strict prequential scoring (test-then-train): score released_batch FIRST
+            # BEFORE it enters any retraining fit, eliminating in-sample/post-retrain leakage.
+            X_rel = released_batch[feature_cols]
+            y_rel = released_batch["Churn Value"].values
+            y_pred_ret_rel = model_retrain.predict_proba(X_rel)[:, 1]
+            y_pred_nev_rel = model_never.predict_proba(X_rel)[:, 1]
+            prequential_history[week] = (y_rel, y_pred_ret_rel, y_pred_nev_rel)
 
-            # 5. Build recent live window
-            release_cutoff = week - self.config.recent_window_weeks + 1
-            recent_live = master[
-                (master["label_release_week"] >= release_cutoff) &
-                (master["label_release_week"] <= week)
-            ].copy()
+            win_weeks = [
+                rw
+                for rw in range(max(1, week - self.config.recent_window_weeks + 1), week + 1)
+                if rw in prequential_history
+            ]
+            y_win = np.concatenate([prequential_history[rw][0] for rw in win_weeks])
+            pred_ret_win = np.concatenate([prequential_history[rw][1] for rw in win_weeks])
+            pred_nev_win = np.concatenate([prequential_history[rw][2] for rw in win_weeks])
 
-            if len(recent_live) > 0:
-                X_recent = recent_live[feature_cols]
-                y_recent = recent_live["Churn Value"].values
-            else:
-                X_recent = X_avail
-                y_recent = y_avail
+            auc_ret_recent = _safe_roc_auc_score(y_win, pred_ret_win)
+            auc_never_live = _safe_roc_auc_score(y_win, pred_nev_win)
 
             # 6. Never-retrain baseline evaluation on static reference
-            auc_never = None
-            if model_never is not None:
-                y_never_pred = model_never.predict_proba(X_ref)[:, 1]
-                auc_never = _safe_roc_auc_score(y_ref, y_never_pred)
-                if auc_never is not None:
-                    self._log(f"  Never-retrain AUC on static reference: {auc_never:.4f}")
+            y_never_ref_pred = model_never.predict_proba(X_ref)[:, 1]
+            auc_never_ref = _safe_roc_auc_score(y_ref, y_never_ref_pred)
+            if auc_never_ref is not None:
+                self._log(f"  Never-retrain AUC on static reference: {auc_never_ref:.4f}")
+            if auc_never_live is not None:
+                self._log(f"  Never-retrain AUC on live batch: {auc_never_live:.4f}")
+            if auc_ret_recent is not None:
+                self._log(f"  Adaptive model prequential live AUC: {auc_ret_recent:.4f}")
 
-            # 7. Supervised performance decay check (R1-1: strictly out-of-sample)
+            # 7. Supervised performance decay check
             should_retrain = False
             trigger_reason = ""
 
-            # Score the incoming live window using the active model frozen BEFORE this week
-            active_model = model_retrain if model_retrain is not None else base_production_model
-            y_ret_pred = active_model.predict_proba(X_recent)[:, 1]
-            auc_ret_recent = _safe_roc_auc_score(y_recent, y_ret_pred)
-
             if auc_ret_recent is not None:
-                self._log(f"  Live out-of-sample AUC on recent data: {auc_ret_recent:.4f}")
-
-            if model_retrain is None:
-                should_retrain = True
-                trigger_reason = "initial training"
-                if auc_ret_recent is not None:
+                if self.monitor.best_recent_auc is None:
                     self.monitor.update_best_auc(auc_ret_recent)
-            else:
-                if auc_ret_recent is not None:
+                    self._log(f"  Initialized best recent AUC benchmark: {auc_ret_recent:.4f}")
+                else:
                     decay_triggered, reason = self.monitor.check_decay(
                         recent_auc=auc_ret_recent,
                         model_retrain_exists=True,
+                        n_labeled=n_labeled,
                     )
                     if decay_triggered:
                         should_retrain = True
                         trigger_reason = reason
                     else:
-                        if self.monitor.best_recent_auc is not None:
-                            self.monitor.update_best_auc(max(self.monitor.best_recent_auc, auc_ret_recent))
-                        else:
-                            self.monitor.update_best_auc(auc_ret_recent)
+                        self.monitor.update_best_auc(max(self.monitor.best_recent_auc, auc_ret_recent))
                         self._log(f"  No retraining triggered (best recent AUC: {self.monitor.best_recent_auc:.4f})")
 
             # 8. Retraining with Exponential Sample Decay
             if should_retrain and n_labeled >= self.config.min_labels_for_retrain:
                 self._log(f"  RETRAINING triggered: {trigger_reason}")
 
+                X_avail = labeled_data[feature_cols]
+                y_avail = labeled_data["Churn Value"].values
                 sample_weights = compute_exponential_sample_weights(
                     current_week=week,
                     available_weeks=labeled_data["feature_available_week"],
@@ -484,7 +576,6 @@ class SimulationRunner:
                 model_retrain = clone(base_production_model)
                 _safe_fit_with_sample_weights(model_retrain, X_avail, y_avail, sample_weights)
 
-                # Evaluated on static reference (R1-1: do NOT evaluate on X_recent in-sample)
                 y_ret_pred_ref = model_retrain.predict_proba(X_ref)[:, 1]
                 auc_ret_ref = _safe_roc_auc_score(y_ref, y_ret_pred_ref)
 
@@ -505,7 +596,8 @@ class SimulationRunner:
                         "sample_decay_rate": self.config.sample_decay_rate,
                         "auc_on_recent_live": round(auc_ret_recent, 4) if auc_ret_recent is not None else None,
                         "auc_on_static_reference": round(auc_ret_ref, 4) if auc_ret_ref is not None else None,
-                        "never_retrain_auc_reference": round(auc_never, 4) if auc_never is not None else None,
+                        "never_retrain_auc_reference": round(auc_never_ref, 4) if auc_never_ref is not None else None,
+                        "never_retrain_auc_live": round(auc_never_live, 4) if auc_never_live is not None else None,
                     }
                     with open(retrain_dir / "metrics.json", "w", encoding="utf-8") as f:
                         json.dump(metrics, f, indent=2)
@@ -517,7 +609,8 @@ class SimulationRunner:
                 "psi_mean": round(psi_mean, 4),
                 "psi_max": round(psi_max, 4),
                 "psi_status": psi_status,
-                "never_retrain_auc_reference": round(auc_never, 4) if auc_never is not None else None,
+                "never_retrain_auc_reference": round(auc_never_ref, 4) if auc_never_ref is not None else None,
+                "never_retrain_auc_live": round(auc_never_live, 4) if auc_never_live is not None else None,
                 "retrain_model_auc_recent": (
                     round(auc_ret_recent, 4)
                     if auc_ret_recent is not None
@@ -533,6 +626,7 @@ class SimulationRunner:
             })
 
         drift_metrics_df = pd.DataFrame(drift_metrics)
+        psi_matrix = pd.DataFrame(weekly_psi) if weekly_psi else pd.DataFrame()
         if self.save_artifacts:
             drift_metrics_df.to_csv(self.drift_dir / "drift_metrics.csv", index=False)
 
@@ -549,9 +643,11 @@ class SimulationRunner:
         return SimulationRunResults(
             drift_metrics=drift_metrics_df,
             retrained_weeks=retrained_weeks,
-            final_never_retrain_auc=auc_never,
-            final_retrain_auc_recent=self.monitor.best_recent_auc,
+            final_never_retrain_auc=auc_never_ref,
+            final_retrain_auc_recent=auc_ret_recent,
             artifacts_saved=self.save_artifacts,
+            final_never_retrain_auc_live=auc_never_live,
+            psi_matrix=psi_matrix,
         )
 
 

@@ -1,12 +1,13 @@
 {
   "week": 7,
-  "trigger": "performance decay: recent AUC 0.8377 < best 0.9702 - 0.05",
-  "n_labeled": 4339,
-  "psi_mean": 0.2286,
-  "psi_max": 4.3441,
+  "trigger": "performance decay: recent AUC 0.7720 < best 0.8587 - 0.05",
+  "n_labeled": 2805,
+  "psi_mean": 0.1666,
+  "psi_max": 2.7539,
   "psi_status": "Significant Shift (Drift Detected)",
   "sample_decay_rate": 0.85,
-  "auc_on_recent_live": 0.8377,
-  "auc_on_static_reference": 0.8399,
-  "never_retrain_auc_reference": 0.8363
+  "auc_on_recent_live": 0.772,
+  "auc_on_static_reference": 0.8337,
+  "never_retrain_auc_reference": 0.8308,
+  "never_retrain_auc_live": 0.772
 }

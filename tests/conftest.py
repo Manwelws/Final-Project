@@ -121,18 +121,23 @@ def synthetic_simulation_artifacts(tmp_path: Path):
     rows = []
     for week in range(1, 9):
         is_drift = week >= 5
-        retrained = week in [3, 7]
+        retrained = week == 7
         rows.append({
             "week": week,
-            "n_labeled": week * 500,
+            "n_labeled": 0 if week <= 2 else (week - 2) * 500,
             "psi_mean": 0.25 if is_drift else 0.002,
             "psi_max": 0.45 if is_drift else 0.02,
             "psi_status": "Significant Shift (Drift Detected)" if is_drift else "Stable",
-            "never_retrain_auc_reference": 0.835,
-            "retrain_model_auc_recent": 0.95 if is_drift else 0.88,
-            "best_retrain_auc": 0.95 if is_drift else 0.88,
+            "never_retrain_auc_reference": None if week <= 2 else 0.835,
+            "never_retrain_auc_live": None if week <= 2 else (0.77 if week == 7 else (0.81 if week == 8 else 0.85)),
+            "retrain_model_auc_recent": None if week <= 2 else (0.77 if week == 7 else (0.84 if week == 8 else 0.85)),
+            "best_retrain_auc": None if week <= 2 else 0.85,
             "retrained": retrained,
-            "trigger_reason": "performance decay" if retrained else "monitoring",
+            "trigger_reason": (
+                "awaiting label release"
+                if week <= 2
+                else ("performance decay: recent AUC 0.7700 < best 0.8500 - 0.05" if retrained else "monitoring")
+            ),
         })
 
     df = pd.DataFrame(rows)

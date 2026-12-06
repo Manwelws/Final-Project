@@ -11,7 +11,7 @@ ChurnOps is a Python 3.14 `uv`-managed monolith package (`src/final_project/`) o
 1. **Data Foundation**: Raw Excel data (`data/raw/Telco_customer_churn.xlsx`, `7,043 × 33`) is cleaned in [cleaning_for_retraining.ipynb](../notebooks/cleaning_for_retraining.ipynb) into the authoritative processed dataset (`data/processed/X_features.csv` `7,043 × 27` numeric features with zero NaNs, `data/processed/y_target.csv`, and `data/processed/Telco_customer_churn_cleaned.csv`).
 2. **Training, Tuning & Calibration**: [pipeline.py](../src/final_project/pipeline.py) performs stratified 70/10/20 splitting (`4,929` train / `705` validation / `1,409` holdout test), trains candidate estimators from [models.py](../src/final_project/models.py) or runs Optuna Bayesian optimization ([tuning.py](../src/final_project/tuning.py)) logged to `sqlite:///mlflow.db`, calibrates the Cost-Optimal Cutoff ($\tau$) on the validation split (`CostMatrix`: $C_{\text{FN}}=\$200$, $C_{\text{FP}}=\$20$), refits on train+validation (`5,634` samples), and persists `models/model.joblib` + `models/metadata.json` with SHA-256 checksums.
 3. **Evaluation & Explainability**: [evaluation.py](../src/final_project/evaluation.py), [reporting.py](../src/final_project/reporting.py), and [explainability.py](../src/final_project/explainability.py) score the holdout partition, render diagnostic plots, generate `reports/evaluation_report.md`, and compute global/local SHAP attributions grouped by parent feature.
-4. **Drift Monitoring & Retraining Simulation**: [simulation.py](../src/final_project/simulation.py) and [simulate_retraining.py](../notebooks/simulate_retraining.py) partition a 15% static pre-drift reference slice (`data/reference/`), stream 8 weekly batches with a 2-week label lag (`data/live/`), inject covariate + concept drift starting at week 5, evaluate unsupervised PSI ([drift.py](../src/final_project/drift.py)) and supervised rolling 2-week Live AUC decay, and retrain with exponential sample decay (`0.85 ** weeks_old`) into `models/retrained/week_N/` and `data/drift/drift_metrics.csv`.
+4. **Drift Monitoring & Retraining Simulation**: [simulation.py](../src/final_project/simulation.py) and [simulate_retraining.py](../notebooks/simulate_retraining.py) enforce a strictly disjoint **30/15/55** split (30% pre-simulation Week-0 baseline clone inheriting estimator class & hyperparameters from `models/model.joblib`, 15% static pre-drift reference slice in `data/reference/`, and 55% streaming population across 8 weekly batches with a 2-week label lag in `data/live/`), inject covariate + concept drift starting at week 5, evaluate unsupervised PSI ([drift.py](../src/final_project/drift.py)) and strict **prequential (test-then-train)** `Live AUC` decay against `never_retrain_auc_live`, and retrain with exponential sample decay (`0.85 ** weeks_old`) into `models/retrained/week_N/` and `data/drift/drift_metrics.csv`.
 5. **Serving & Operations**: [serving/api.py](../src/final_project/serving/api.py) exposes a FastAPI microservice (port `8000`) backed by [registry.py](../src/final_project/registry.py) and [serving/adapter.py](../src/final_project/serving/adapter.py), while [dashboard/app.py](../src/final_project/dashboard/app.py) serves a 5-page Streamlit Operations Dashboard (port `8501`). Both and all pipeline workflows are unified under the `churn` / `final-project` CLI ([cli.py](../src/final_project/cli.py)).
 
 ```mermaid
@@ -76,10 +76,10 @@ All 30 Python files under `src/final_project/` are organized by architectural la
 
 | Module | Role | Verified Public Symbols |
 |---|---|---|
-| `final_project.domain` ([`domain/__init__.py`](../src/final_project/domain/__init__.py)) | Domain subpackage export surface | `CostMatrix`, `DriftPolicy`, `RetrainingPolicy` |
+| `final_project.domain` ([`domain/__init__.py`](../src/final_project/domain/__init__.py)) | Domain subpackage export surface | `CostMatrix`, `DriftPolicy`, `RetrainingPolicy`, `HIGH_RISK_THRESHOLD`, `RiskTierPlaybook`, `RISK_TIER_PLAYBOOKS`, `classify_risk`, `get_risk_playbook` |
 | `final_project.domain.cost` ([`domain/cost.py`](../src/final_project/domain/cost.py)) | Asymmetric financial cost matrix (`cost_fn=200.0`, `cost_fp=20.0`), loss, savings & ROI | `CostMatrix` |
 | `final_project.domain.policies` ([`domain/policies.py`](../src/final_project/domain/policies.py)) | Frozen policy rules for PSI drift alerts (`0.10` / `0.25`) and decay retraining (`0.05` AUC drop, `200` min labels, `0.85` decay) | `DriftPolicy`, `RetrainingPolicy` |
-| `final_project.domain.risk` ([`domain/risk.py`](../src/final_project/domain/risk.py)) | Operational risk tier classifier (`Low`, `Medium`, `High` with `HIGH_RISK_THRESHOLD = 0.50`) | `HIGH_RISK_THRESHOLD`, `classify_risk` |
+| `final_project.domain.risk` ([`domain/risk.py`](../src/final_project/domain/risk.py)) | Operational risk tier classifier (`Low`, `Medium`, `High` with `HIGH_RISK_THRESHOLD = 0.50`) and retention playbooks | `HIGH_RISK_THRESHOLD`, `RiskTierPlaybook`, `RISK_TIER_PLAYBOOKS`, `classify_risk`, `get_risk_playbook` |
 | `final_project.evaluation` ([`evaluation.py`](../src/final_project/evaluation.py)) | Holdout metrics, cost-utility threshold optimization, metadata updating | `ThresholdMetrics`, `OptimizationResult`, `EvaluationSummary`, `EvaluationReport`, `compute_metrics_at_threshold`, `optimize_threshold`, `run_evaluation` |
 | `final_project.explainability` ([`explainability.py`](../src/final_project/explainability.py)) | Global and single-customer SHAP attribution (`TreeExplainer`, linear `coef_`, perturbation fallback) and parent-feature grouping | `KNOWN_PARENTS`, `ExplanationResult`, `CustomerExplanation`, `group_shap_by_parent_features`, `extract_tree_estimator`, `get_or_create_explainer`, `run_explanation`, `explain_customer_instance` |
 | `final_project.reporting` ([`reporting.py`](../src/final_project/reporting.py)) | Matplotlib diagnostic plots (ROC, PR, calibration, cost, confusion matrices) and Markdown evaluation reports | `EvaluationContext`, `render_evaluation_plots`, `generate_evaluation_report` |
@@ -107,7 +107,7 @@ All 30 Python files under `src/final_project/` are organized by architectural la
 |---|---|---|
 | `final_project.dashboard` ([`dashboard/__init__.py`](../src/final_project/dashboard/__init__.py)) | Dashboard subpackage marker | `__all__` (`["app"]`) |
 | `final_project.dashboard.app` ([`dashboard/app.py`](../src/final_project/dashboard/app.py)) | Streamlit entrypoint, sidebar status/health probe (`http://localhost:8000/health`), 5-page `st.navigation` router | `SRC_DIR`, `check_fastapi_health`, `render_sidebar_status`, `main` |
-| `final_project.dashboard.state` ([`dashboard/state.py`](../src/final_project/dashboard/state.py)) | Cached Streamlit artifact/dataset/MLflow loaders and holdout KPI calculators | `ModelArtifactLoadError`, `load_clean_dataset`, `split_model_holdout`, `load_model_bundle`, `load_metadata`, `load_drift_metrics`, `load_retraining_logs`, `load_feature_psi_matrix`, `load_mlflow_runs`, `calculate_confusion_at_cutoff`, `compute_holdout_financial_impact` |
+| `final_project.dashboard.state` ([`dashboard/state.py`](../src/final_project/dashboard/state.py)) | Cached Streamlit artifact/dataset/MLflow loaders, holdout cohort alignment/scoring, and grounded ROI calculators | `ModelArtifactLoadError`, `load_clean_dataset`, `split_model_holdout`, `load_model_bundle`, `load_metadata`, `load_drift_metrics`, `load_retraining_logs`, `load_feature_psi_matrix`, `load_mlflow_runs`, `calculate_confusion_at_cutoff`, `compute_holdout_financial_impact`, `align_customer_ids`, `decode_encoded_row_to_profile`, `build_scored_holdout_cohort`, `load_scored_holdout_cohort`, `GroundedROIResult`, `compute_grounded_holdout_roi` |
 | `final_project.dashboard.styles` ([`dashboard/styles.py`](../src/final_project/dashboard/styles.py)) | Dark glassmorphic CSS tokens, Plotly layout defaults, hero and metric card components | `COLORS`, `CUSTOM_CSS`, `apply_custom_styles`, `get_plotly_layout_defaults`, `style_plotly_figure`, `render_hero`, `render_metric_card` |
 | `final_project.dashboard.pages` ([`dashboard/pages/__init__.py`](../src/final_project/dashboard/pages/__init__.py)) | Dashboard pages subpackage marker | _(package marker only)_ |
 | `final_project.dashboard.pages.kpi_overview` ([`kpi_overview.py`](../src/final_project/dashboard/pages/kpi_overview.py)) | Page 1: Executive KPI Overview | `build_human_readable_cohort_df`, `generate_churn_drivers_chart`, `render_kpi_overview_page` |
@@ -154,13 +154,13 @@ flowchart LR
 | `final_project.explainability` | `data` |
 | `final_project.registry` | `domain.risk` |
 | `final_project.simulation` | `data`, `domain.policies`, `drift` |
-| `final_project.domain` (`__init__.py`) | `domain.cost`, `domain.policies` |
+| `final_project.domain` (`__init__.py`) | `domain.cost`, `domain.policies`, `domain.risk` |
 | `final_project.serving` (`__init__.py`) | `serving.adapter`, `serving.api`, `serving.schemas` |
 | `final_project.serving.api` | `explainability`, `registry`, `serving.adapter`, `serving.schemas` |
 | `final_project.serving.adapter` | `serving.schemas` |
 | `final_project.serving.schemas` | `serving.adapter` (lazy inside `CustomerFeaturesVector.validate_features_complete`) |
 | `final_project.dashboard.app` | `dashboard.state`, `dashboard.styles`, `simulation`, `dashboard.pages.kpi_overview`, `dashboard.pages.model_diagnostics`, `dashboard.pages.drift_monitor`, `dashboard.pages.retention_triage`, `dashboard.pages.experiment_hub` |
-| `final_project.dashboard.state` | `data`, `domain.cost`, `drift` (lazy in `load_feature_psi_matrix`), `evaluation`, `registry` |
+| `final_project.dashboard.state` | `data`, `domain.cost`, `domain.risk`, `drift` (lazy in `load_feature_psi_matrix`), `evaluation`, `registry` |
 | `final_project.dashboard.pages.kpi_overview` | `dashboard.state`, `dashboard.styles`, `domain.cost` |
 | `final_project.dashboard.pages.model_diagnostics` | `dashboard.state`, `dashboard.styles`, `domain.cost`, `evaluation`, `models` |
 | `final_project.dashboard.pages.drift_monitor` | `dashboard.state`, `dashboard.styles`, `simulation` |
@@ -218,7 +218,7 @@ Service title: `"Customer Churn Prediction API"` (`version="1.0.0"`). Reads arti
 Triggered on `push` and `pull_request` targeting `master`. Single job `test-and-build` on `ubuntu-latest` (`uv` + Python 3.14):
 1. `uv sync --frozen`
 2. `uv run ruff check .` (rules `E4`, `E7`, `E9`, `F` in `pyproject.toml`)
-3. `uv run pytest -q` (`185` hermetic tests across `25` `tests/test_*.py` files)
+3. `uv run pytest -q` (`200` hermetic tests across `25` `tests/test_*.py` files)
 4. `docker build -t churnops:ci .`
 
 ---

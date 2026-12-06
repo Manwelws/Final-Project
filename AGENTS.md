@@ -9,9 +9,9 @@ uv run python notebooks/simulate_retraining.py
 # or via the unified CLI:
 uv run churn simulate
 ```
-Run from the project root. It reads `data/processed/X_features.csv` and `y_target.csv`, simulates 8 weekly batches with 2-week label lag, injects covariate + concept drift at weeks 5–8, and triggers retraining on performance decay (rolling 2-week live AUC). Outputs go to `data/live/`, `data/reference/`, `data/drift/`, and `models/retrained/`.
+Run from the project root. It reads `data/processed/X_features.csv` and `y_target.csv`, simulates 8 weekly batches with 2-week label lag, injects covariate + concept drift at weeks 5–8, and triggers retraining on performance decay via prequential (test-then-train) Live AUC. Outputs go to `data/live/`, `data/reference/`, `data/drift/`, and `models/retrained/`.
 
-A hermetic test suite of 185 tests across 25 test modules exists (`uv run pytest -q`). GitHub Actions CI (`.github/workflows/ci.yml`) runs `uv run ruff check .`, `uv run pytest -q`, and `docker build -t churnops:ci .` on pushes and PRs to `master`. Verify changes locally with `uv run ruff check .` and `uv run pytest -q`.
+A hermetic test suite of 200 tests across 25 test modules exists (`uv run pytest -q`). GitHub Actions CI (`.github/workflows/ci.yml`) runs `uv run ruff check .`, `uv run pytest -q`, and `docker build -t churnops:ci .` on pushes and PRs to `master`. Verify changes locally with `uv run ruff check .` and `uv run pytest -q`.
 
 ## Data paths (source of truth)
 - `data/processed/X_features.csv` — 7,043 × 27, all numeric, 0 NaNs
@@ -25,10 +25,10 @@ A hermetic test suite of 185 tests across 25 test modules exists (`uv run pytest
 - `data/live/pending/` — weeks awaiting label release (weeks 7–8 after a run)
 - `data/reference/X_reference.csv`, `y_reference.csv` — static pre-drift holdout (15% of cleaned population) used for weekly PSI baseline and static AUC evaluation
 - `data/drift/drift_metrics.csv` — per-week PSI and AUC for both strategies
-- `models/retrained/week_N/metrics.json` — retraining artifacts (weeks 3, 5, 7 trigger)
+- `models/retrained/week_N/metrics.json` — retraining artifacts (week 7 trigger)
 
 ## Simulator behavior (verified)
-Retraining triggers at weeks 3 (`initial training`), 5 (`performance decay: recent AUC 0.8630 < best 0.9702 - 0.05`), and 7 (`performance decay: recent AUC 0.8377 < best 0.9702 - 0.05`). Never-retrain baseline holds flat at `0.8363` AUC on the static reference slice. Drift starts at week 5 (`Monthly Charges` ×1.25, `Tenure Months` ×0.70, 30% label flip on high-charge retained).
+Uses a strictly disjoint **30/15/55** split (30% pre-simulation baseline clone, 15% static reference, 55% streaming population) and strict **prequential (test-then-train)** `Live AUC` with zero in-sample leakage. No pre-drift retrains fire; retraining triggers at **week 7** (`performance decay: recent AUC 0.7720 < best 0.8587 - 0.05`, peak pre-drift `best_retrain_auc` `0.8587` at week 4). At week 8, the retrained model recovers to `0.8358` `Live AUC` vs `0.8122` for the frozen `never_retrain_auc_live` baseline, while `never_retrain_auc_reference` holds flat at `0.8308` AUC on the static reference slice. Drift starts at week 5 (`Monthly Charges` ×1.25, `Tenure Months` ×0.70, 30% label flip on high-charge retained), producing `psi_max` `2.7779` (driven by `Tenure Months`) and `psi_mean` `0.1713`.
 
 ## Repo layout
 - `src/final_project/` — production Python package (`churn` / `final-project` CLI, training, evaluation, SHAP explainability, drift/simulation, FastAPI serving, Streamlit dashboard)

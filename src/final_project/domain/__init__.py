@@ -2,5 +2,21 @@
 
 from final_project.domain.cost import CostMatrix
 from final_project.domain.policies import DriftPolicy, RetrainingPolicy
+from final_project.domain.risk import (
+    HIGH_RISK_THRESHOLD,
+    RISK_TIER_PLAYBOOKS,
+    RiskTierPlaybook,
+    classify_risk,
+    get_risk_playbook,
+)
 
-__all__ = ["CostMatrix", "DriftPolicy", "RetrainingPolicy"]
+__all__ = [
+    "CostMatrix",
+    "DriftPolicy",
+    "HIGH_RISK_THRESHOLD",
+    "RISK_TIER_PLAYBOOKS",
+    "RetrainingPolicy",
+    "RiskTierPlaybook",
+    "classify_risk",
+    "get_risk_playbook",
+]
