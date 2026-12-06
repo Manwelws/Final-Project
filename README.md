@@ -72,7 +72,7 @@ flowchart LR
     end
 
     subgraph OpsLayer["4. MLOps & BI RETRAINING LOOP (ADR 0001)"]
-        DASH["Streamlit Operations Dashboard\n(:8501 5 Interactive Pages)"]
+        DASH["Streamlit Operations Dashboard\n(:8501 3-View Top-Nav Workspace)"]
         DRIFT["Unsupervised PSI Monitor\n(Weekly Feature Population Shift)"]
         DECAY["Supervised Decay Trigger\n(Rolling 2-Week Live AUC Drop > 0.05)"]
         SIM["Closed-Loop Retraining Engine\n(Exponential Decay Weight: 0.85^weeks)"]
@@ -599,7 +599,7 @@ uv sync
 
 ### 2. Launch the Streamlit Operations Dashboard
 
-The dashboard provides a unified UI spanning all 5 system pages:
+The dashboard provides a unified light-mode 3-view top-navigation workspace (**Executive overview**, **Customer triage**, and **Model & drift ops**):
 
 ```bash
 # Launch via CLI subcommand
@@ -730,12 +730,12 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │   │   ├── api.py                # FastAPI app & 5 routes
 │   │   ├── schemas.py            # Pydantic v2 request/response schemas
 │   │   └── adapter.py            # Profile ↔ feature-vector resolution
-│   └── dashboard/                # Streamlit Operations Dashboard
+│   └── dashboard/                # Streamlit Operations Dashboard (3-view top-nav)
 │       ├── __init__.py
-│       ├── app.py                # Main router & design shell
-│       ├── styles.py             # Dark modern design system tokens
-│       ├── state.py              # Cached loaders & KPI calculations
-│       └── pages/                # 5 dedicated dashboard views
+│       ├── app.py                # 3-view top-navigation router
+│       ├── styles.py             # Light-mode design tokens & formatters
+│       ├── state.py              # Cached loaders, ROI & What-If engine
+│       └── pages/                # Executive overview, Customer triage, Model & drift ops
 ├── tests/                        # 200 automated pytest test cases across 25 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture

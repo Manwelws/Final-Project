@@ -24,8 +24,6 @@ COLORS: dict[str, str] = {
     "text_main": "#111827",
     "text_muted": "#4B5563",
     "text_subtle": "#6B7280",
-    # Temporary Wave 2 compatibility alias for untouched legacy pages (removed in D2-5)
-    "secondary": "#7C3AED",
 }
 
 RISK_BADGE_COLORS: dict[str, str] = {
@@ -180,41 +178,3 @@ def format_psi(value: float) -> str:
 def format_count(value: int | float) -> str:
     """Format integer counts with thousands separators (e.g., '1,409')."""
     return f"{int(round(float(value))):,}"
-
-
-# ---------------------------------------------------------------------------
-# Temporary native compatibility shims for untouched Wave 2 pages (removed in D2-5)
-# ---------------------------------------------------------------------------
-
-
-def apply_custom_styles() -> None:
-    """No-op compatibility shim; theme styling is now driven by .streamlit/config.toml."""
-    return None
-
-
-def render_hero(title: str, subtitle: str, badge: str | None = None) -> None:
-    """Lightweight native compatibility shim for legacy page headers."""
-    if badge:
-        st.badge(badge, color="blue")
-    st.subheader(title)
-    st.caption(subtitle)
-
-
-def render_metric_card(
-    label: str,
-    value: str,
-    delta: str | None = None,
-    delta_variant: str = "positive",
-    subtext: str | None = None,
-    icon: str | None = None,
-    *,
-    delta_type: str | None = None,
-    sublabel: str | None = None,
-) -> None:
-    """Lightweight native compatibility shim using st.metric inside a bordered container."""
-    del delta_variant, delta_type, icon  # unused in native shim
-    effective_subtext = sublabel if sublabel is not None else subtext
-    with st.container(border=True):
-        st.metric(label=label, value=value, delta=delta, border=False)
-        if effective_subtext:
-            st.caption(effective_subtext)

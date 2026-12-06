@@ -186,38 +186,78 @@ def test_load_model_bundle_and_metadata(synthetic_model_bundle_dir) -> None:
     assert meta.get("feature_count") == 27
 
 
-@pytest.mark.parametrize(
-    "metadata, expected_cutoff, expected_auc, expected_features",
-    [
-        ({"optimal_threshold": "0.12", "holdout_roc_auc": "0.85", "features": ["Tenure Months"]},
-         "0.12", "0.8500 ROC-AUC", "1 numeric"),
-        ({"optimal_threshold": "broken", "holdout_roc_auc": [0.85], "features": "Tenure Months"},
-         "Unavailable", "Unavailable", "Unavailable"),
-    ],
-)
-def test_sidebar_status_handles_optional_metadata(
-    tmp_path, monkeypatch, synthetic_data_paths, metadata, expected_cutoff, expected_auc, expected_features
+def test_app_top_navigation_three_views_and_no_sidebar(
+    tmp_path,
+    monkeypatch,
+    synthetic_data_paths,
+    synthetic_model_bundle_dir,
+    synthetic_simulation_artifacts,
+    synthetic_reference_and_live,
 ) -> None:
-    import json
+    """Verify app.py wires 3-view top navigation with no sidebar, no exceptions, and clean health URL default."""
+    import streamlit as st
     from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import app as dashboard_app
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_metadata,
+        load_mlflow_runs,
+        load_model_bundle,
+        load_retraining_logs,
+        load_scored_holdout_cohort,
+    )
+
+    assert not hasattr(dashboard_app, "render_sidebar_status")
+
+    # Verify check_fastapi_health honors CHURN_API_URL default
+    probed_urls: list[str] = []
+
+    def fake_urlopen(req, timeout=0.6):
+        probed_urls.append(req.full_url)
+        raise OSError("offline")
+
+    monkeypatch.setenv("CHURN_API_URL", "http://127.0.0.1:9999/")
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    assert dashboard_app.check_fastapi_health() is False
+    assert probed_urls == ["http://127.0.0.1:9999/health"]
 
     monkeypatch.chdir(tmp_path)
-    models_dir = tmp_path / "models"
-    models_dir.mkdir()
-    (models_dir / "metadata.json").write_text(json.dumps(metadata))
-    load_metadata.clear()
     load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+    load_mlflow_runs.clear()
+
+    # Capture st.navigation call to verify position="top" and all 3 views registered
+    captured_nav: dict[str, object] = {}
+    orig_navigation = st.navigation
+
+    def spy_navigation(pages, *args, **kwargs):
+        captured_nav["pages"] = list(pages)
+        captured_nav["position"] = kwargs.get("position")
+        return orig_navigation(pages, *args, **kwargs)
+
+    monkeypatch.setattr(st, "navigation", spy_navigation)
 
     app = AppTest.from_string(
-        "from final_project.dashboard.app import render_sidebar_status\nrender_sidebar_status()"
-    ).run(timeout=10)
+        "from final_project.dashboard.app import main\nmain()"
+    ).run(timeout=15)
 
     assert not app.exception
-    status = "\n".join(block.value for block in app.sidebar.markdown)
-    assert f">{expected_cutoff}</code>" in status
-    assert f">{expected_auc}</code>" in status
-    assert f">{expected_features}</code>" in status
-    assert "100 accounts" in status
+    assert len(app.sidebar) == 0
+    assert captured_nav.get("position") == "top"
+    registered_titles = [p.title for p in captured_nav["pages"]]
+    assert registered_titles == [
+        "Executive overview",
+        "Customer triage",
+        "Model & drift ops",
+    ]
+    assert any("Executive overview" in t.value for t in app.title)
 
 
 def test_calculate_confusion_at_cutoff() -> None:
@@ -2073,4 +2113,95 @@ def test_model_ops_page_segmented_control_switching(
     app.run(timeout=10)
     assert not app.exception
     assert any("uv run churn tune" in msg.value for msg in app.info)
+
+
+def test_dashboard_source_guardrails_no_legacy_css_or_banned_terms() -> None:
+    """Scan all dashboard source files for retired CSS shims and banned GLOSSARY _Avoid_ synonyms."""
+    from pathlib import Path
+
+    dashboard_root = Path(__file__).resolve().parent.parent / "src" / "final_project" / "dashboard"
+    py_files = sorted(dashboard_root.rglob("*.py"))
+    assert py_files, "Expected dashboard Python files under src/final_project/dashboard"
+
+    for retired_attr in ("CUSTOM_CSS", "apply_custom_styles", "render_hero", "render_metric_card"):
+        assert not hasattr(dashboard_styles, retired_attr), (
+            f"Retired legacy symbol {retired_attr!r} still exported by styles.py"
+        )
+
+    forbidden_legacy_tokens = (
+        "unsafe_allow_html",
+        "st.html",
+        "glass-card",
+        "custom_css",
+        "render_hero",
+        "render_metric_card",
+        "apply_custom_styles",
+        "log-odds",
+    )
+    banned_glossary_terms = (
+        "attrition",
+        "turnover",
+        "cancellation",
+        "lost customer",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+    )
+
+    violations: list[str] = []
+    for py_file in py_files:
+        rel = py_file.relative_to(dashboard_root.parent.parent.parent).as_posix()
+        source_lower = py_file.read_text(encoding="utf-8").lower()
+        for token in forbidden_legacy_tokens:
+            if token in source_lower:
+                violations.append(f"{rel}: forbidden legacy token {token!r}")
+        for term in banned_glossary_terms:
+            if term in source_lower:
+                violations.append(f"{rel}: banned GLOSSARY _Avoid_ term {term!r}")
+
+    assert not violations, "Dashboard source guardrail violations:\n" + "\n".join(violations)
+
+
+def test_dashboard_charts_and_dataframes_require_non_empty_alt() -> None:
+    """AST guardrail: every st.plotly_chart(...) and st.dataframe(...) call supplies a non-empty alt= kwarg."""
+    import ast
+    from pathlib import Path
+
+    dashboard_root = Path(__file__).resolve().parent.parent / "src" / "final_project" / "dashboard"
+    py_files = sorted(dashboard_root.rglob("*.py"))
+    assert py_files
+
+    checked_calls = 0
+    violations: list[str] = []
+
+    for py_file in py_files:
+        rel = py_file.relative_to(dashboard_root.parent.parent.parent).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr not in ("plotly_chart", "dataframe"):
+                continue
+            if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "st"):
+                continue
+
+            checked_calls += 1
+            alt_kw = next((kw for kw in node.keywords if kw.arg == "alt"), None)
+            if alt_kw is None:
+                violations.append(f"{rel}:{node.lineno}: st.{node.func.attr}() missing alt= keyword argument")
+                continue
+
+            val = alt_kw.value
+            if isinstance(val, ast.Constant):
+                if not isinstance(val.value, str) or not val.value.strip():
+                    violations.append(
+                        f"{rel}:{node.lineno}: st.{node.func.attr}() has empty/non-string alt={val.value!r}"
+                    )
+
+    assert checked_calls >= 10, f"Expected >= 10 chart/dataframe calls, found {checked_calls}"
+    assert not violations, "Dashboard accessibility alt= violations:\n" + "\n".join(violations)
+
 
