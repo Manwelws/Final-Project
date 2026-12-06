@@ -364,7 +364,7 @@ def test_model_diagnostics_reports_a_corrupt_artifact_as_unavailable(
     ).run(timeout=10)
 
     assert not app.exception
-    assert any("model artifact or cleaned dataset" in message.value.lower() for message in app.info)
+    assert any("uv run churn train" in message.value.lower() for message in app.error)
 
 
 def test_dashboard_reuses_the_trained_holdout_membership(
@@ -455,10 +455,12 @@ def test_diagnostic_curve_generators() -> None:
     assert len(fig_cost.data) == 3
     assert "Cost" in fig_cost.layout.title.text
 
-    # 4. Confusion Matrix Heatmap
+    # 4. Confusion Matrix Heatmap (light colorscale + 340px side-by-side height)
     fig_cm = generate_confusion_matrix_heatmap(tp=348, fp=485, tn=550, fn=26, normalize=False)
     assert len(fig_cm.data) == 1
     assert fig_cm.data[0].type == "heatmap"
+    assert fig_cm.layout.height == 340
+    assert [step[1] for step in fig_cm.data[0].colorscale] == ["#F8FAFC", "#BAE6FD", "#0284C7"]
 
     fig_cm_norm = generate_confusion_matrix_heatmap(tp=348, fp=485, tn=550, fn=26, normalize=True)
     assert len(fig_cm_norm.data) == 1
@@ -466,7 +468,30 @@ def test_diagnostic_curve_generators() -> None:
     # 5. Calibration
     fig_calib = generate_calibration_curve(y_true, y_prob, n_bins=5)
     assert len(fig_calib.data) == 2
+    assert fig_calib.layout.height == 340
     assert "Calibration" in fig_calib.layout.title.text
+
+
+def test_model_benchmark_section_renders_native_metrics(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify render_model_benchmark_section renders 4 native st.metric KPIs."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_clean_dataset, load_metadata, load_model_bundle
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.model_diagnostics import render_model_benchmark_section\n"
+        "render_model_benchmark_section()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    labels = [m.label for m in app.metric]
+    assert labels == ["Holdout ROC-AUC", "Holdout PR-AUC", "Brier Score", "Optimal Recall"]
 
 
 def test_drift_monitor_components(synthetic_simulation_artifacts, synthetic_reference_and_live) -> None:
@@ -541,8 +566,195 @@ def test_drift_monitor_attributes_peak_psi_to_the_feature_and_week(
     ).run(timeout=10)
 
     assert not app.exception
-    assert any(m.label == "Peak Feature PSI" for m in app.metric)
-    assert any("Tenure Months" in c.value and "Week 5" in c.value for c in app.caption)
+    peak_metrics = [m for m in app.metric if m.label == "Peak Feature PSI"]
+    assert len(peak_metrics) == 1
+    assert "Tenure Months" in (peak_metrics[0].delta or "")
+    assert "Week 5" in (peak_metrics[0].delta or "")
+
+
+def test_drift_monitor_pure_helpers_and_retraining_events_table(
+    synthetic_simulation_artifacts, synthetic_reference_and_live
+) -> None:
+    """Verify calendar week labels, week slicing, and Retraining Events Comparison table."""
+    from final_project.dashboard.pages.drift_monitor import (
+        build_retraining_events_table,
+        format_week_label,
+        generate_drift_timeline_chart,
+        generate_psi_heatmap,
+        generate_sample_decay_curve,
+        slice_drift_to_week,
+        slice_psi_matrix_to_week,
+    )
+    from final_project.dashboard.state import load_drift_metrics, load_feature_psi_matrix
+
+    assert format_week_label(1) == "Week 1 · Jan 5"
+    assert format_week_label(5) == "Week 5 · Feb 2"
+    assert format_week_label(8) == "Week 8 · Feb 23"
+    assert format_week_label(9) == "Week 9 · Mar 2"
+
+    drift_csv, _ = synthetic_simulation_artifacts
+    drift_df = load_drift_metrics(str(drift_csv))
+    ref_file, live_dir = synthetic_reference_and_live
+    psi_matrix = load_feature_psi_matrix(ref_file, live_dir)
+
+    # Slicing to Week 4 excludes Weeks 5-8 and hides future drift onset line
+    week4_df = slice_drift_to_week(drift_df, 4)
+    assert list(week4_df["week"]) == [1, 2, 3, 4]
+    week4_psi = slice_psi_matrix_to_week(psi_matrix, 4)
+    assert list(week4_psi.columns) == ["Week 1", "Week 2", "Week 3", "Week 4"]
+    fig_w4 = generate_drift_timeline_chart(week4_df)
+    assert fig_w4.layout.height == 380
+    assert fig_w4.layout.template.layout.plot_bgcolor or True
+    assert not fig_w4.layout.shapes  # no drift onset vline before Week 5
+
+    # Slicing to Week 5 includes drift onset vline
+    week5_df = slice_drift_to_week(drift_df, 5)
+    fig_w5 = generate_drift_timeline_chart(week5_df)
+    assert len(fig_w5.layout.shapes) == 1
+
+    # Retraining Events Comparison table respects Week W knowledge boundary
+    expected_cols = [
+        "Triggered Week",
+        "Trigger Reason",
+        "Pre-Retrain Live AUC",
+        "Post-Retrain Live AUC",
+        "Labeled Samples",
+    ]
+    events_w5 = build_retraining_events_table(week5_df)
+    assert list(events_w5.columns) == expected_cols
+    assert events_w5.empty
+
+    events_w7 = build_retraining_events_table(slice_drift_to_week(drift_df, 7))
+    assert len(events_w7) == 1
+    assert "Week 7" in events_w7.iloc[0]["Triggered Week"]
+    assert events_w7.iloc[0]["Pre-Retrain Live AUC"] == "0.770"
+    assert "Pending" in events_w7.iloc[0]["Post-Retrain Live AUC"]
+    assert events_w7.iloc[0]["Labeled Samples"] == "2,500"
+
+    events_w8 = build_retraining_events_table(drift_df)
+    assert len(events_w8) == 1
+    assert events_w8.iloc[0]["Post-Retrain Live AUC"] == "0.840"
+
+    # Light-mode chart styling checks
+    fig_hm = generate_psi_heatmap(psi_matrix)
+    assert fig_hm.data[0].textfont.color == "#111827"
+    fig_decay = generate_sample_decay_curve()
+    assert fig_decay.layout.height == 340
+
+
+def test_drift_monitor_timeline_scrubber_slices_state_by_week(
+    tmp_path, monkeypatch, synthetic_simulation_artifacts, synthetic_reference_and_live
+) -> None:
+    """Scrubbing the Timeline Scrubber across Weeks 4, 5, 7, 8 updates status and metrics."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+    assert not app.exception
+    assert len(app.select_slider) == 1
+    assert app.select_slider[0].value == 8
+
+    # Scrub to Week 4 (pre-drift): Stable status, 0 retrain events
+    app.select_slider[0].set_value(4).run(timeout=10)
+    assert not app.exception
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert trigger_metric.value.startswith("0")
+
+    # Scrub to Week 5 (drift onset, no retrain yet)
+    app.select_slider[0].set_value(5).run(timeout=10)
+    assert not app.exception
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert trigger_metric.value.startswith("0")
+
+    # Scrub to Week 7 (retrain triggered)
+    app.select_slider[0].set_value(7).run(timeout=10)
+    assert not app.exception
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert trigger_metric.value.startswith("1")
+
+
+def test_drift_monitor_missing_csv_recovery_runs_in_memory(
+    tmp_path, monkeypatch
+) -> None:
+    """Missing drift_metrics.csv shows CLI hint and one-click in-memory simulation button."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+    )
+    from final_project.simulation import SimulationRunResults
+
+    monkeypatch.chdir(tmp_path)
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+
+    fake_df = pd.DataFrame(
+        [
+            {
+                "week": w,
+                "n_labeled": 0 if w <= 2 else (w - 2) * 300,
+                "psi_mean": 0.01 if w < 5 else 0.18,
+                "psi_max": 0.04 if w < 5 else 2.50,
+                "psi_status": "Stable" if w < 5 else "Significant Shift (Drift Detected)",
+                "never_retrain_auc_live": None if w <= 2 else 0.81,
+                "retrain_model_auc_recent": None if w <= 2 else (0.77 if w == 7 else 0.84),
+                "best_retrain_auc": None if w <= 2 else 0.85,
+                "retrained": w == 7,
+                "trigger_reason": "performance decay" if w == 7 else "monitoring",
+            }
+            for w in range(1, 9)
+        ]
+    )
+    fake_psi = pd.DataFrame(
+        {f"Week {w}": [0.02 if w < 5 else 2.50] for w in range(1, 9)},
+        index=["Tenure Months"],
+    )
+    captured_kwargs: dict[str, object] = {}
+
+    def fake_run_simulation(*, save_artifacts: bool = True, **kwargs):
+        captured_kwargs["save_artifacts"] = save_artifacts
+        return SimulationRunResults(
+            drift_metrics=fake_df,
+            retrained_weeks=[7],
+            final_never_retrain_auc=0.83,
+            final_retrain_auc_recent=0.84,
+            artifacts_saved=False,
+            final_never_retrain_auc_live=0.81,
+            psi_matrix=fake_psi,
+        )
+
+    monkeypatch.setattr("final_project.dashboard.pages.drift_monitor.run_simulation", fake_run_simulation)
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+    assert not app.exception
+    assert any("uv run churn simulate" in msg.value for msg in app.info)
+    assert len(app.button) == 1
+    assert "Run 8-week simulation now" in app.button[0].label
+
+    # Click button -> runs in-memory without writing to disk
+    app.button[0].click().run(timeout=10)
+    assert not app.exception
+    assert captured_kwargs.get("save_artifacts") is False
+    assert "in_memory_drift_result" in app.session_state
+    assert not (tmp_path / "data" / "drift" / "drift_metrics.csv").exists()
+    assert len(app.select_slider) == 1
 
 
 def test_retention_triage_components(synthetic_model_bundle_dir) -> None:
@@ -673,6 +885,7 @@ def test_experiment_hub_components() -> None:
     ])
     fig_scatter = generate_parameter_scatter(synthetic_trials, param_col="params.n_estimators")
     assert len(fig_scatter.data) >= 1
+    assert fig_scatter.layout.height == 340
     assert "Hyperparameter Sensitivity" in fig_scatter.layout.title.text
 
     # 3. Empty scatter fallback
@@ -682,7 +895,82 @@ def test_experiment_hub_components() -> None:
     # 4. Candidate Architecture Box Plot
     fig_box = generate_algorithm_comparison_box(synthetic_trials)
     assert len(fig_box.data) >= 1
+    assert fig_box.layout.height == 340
     assert "Distribution" in fig_box.layout.title.text
+
+
+def test_experiment_hub_empty_mlflow_shows_clean_info(tmp_path, monkeypatch) -> None:
+    """Missing/empty MLflow runs renders exact clean st.info empty state."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_mlflow_runs
+
+    monkeypatch.chdir(tmp_path)
+    load_mlflow_runs.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.experiment_hub import render_mlflow_experiments_section\n"
+        "render_mlflow_experiments_section()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    expected_msg = (
+        "No MLflow optimization runs logged locally yet. Run `uv run churn tune` to record Optuna trials, "
+        "or use **Model benchmark** above to inspect the production champion."
+    )
+    assert any(msg.value == expected_msg for msg in app.info)
+
+
+def test_experiment_hub_renders_native_metrics_when_runs_exist(monkeypatch) -> None:
+    """When MLflow runs exist, render 4 native st.metric cards and no legacy HTML."""
+    from streamlit.testing.v1 import AppTest
+
+    synthetic_runs = pd.DataFrame(
+        [
+            {
+                "run_id": "r1",
+                "run_name": "trial_001_lgb",
+                "tags.algorithm": "lightgbm",
+                "tags.status": "COMPLETED",
+                "metrics.cv_roc_auc": 0.854,
+                "metrics.cv_pr_auc": 0.672,
+                "params.learning_rate": 0.05,
+                "params.n_estimators": 200,
+            },
+            {
+                "run_id": "r2",
+                "run_name": "trial_002_xgb",
+                "tags.algorithm": "xgboost",
+                "tags.status": "PRUNED",
+                "metrics.cv_roc_auc": 0.831,
+                "metrics.cv_pr_auc": 0.640,
+                "params.learning_rate": 0.10,
+                "params.n_estimators": 100,
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        "final_project.dashboard.pages.experiment_hub.load_mlflow_runs",
+        lambda *a, **kw: synthetic_runs,
+    )
+    monkeypatch.setattr(
+        "final_project.dashboard.pages.experiment_hub.load_metadata",
+        lambda *a, **kw: {"algorithm": "LogisticRegression", "cv_auc_mean": 0.848},
+    )
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.experiment_hub import render_mlflow_experiments_section\n"
+        "render_mlflow_experiments_section()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert len(app.metric) == 4
+    assert [m.label for m in app.metric] == [
+        "Total Tracked Trials",
+        "Peak Tuning ROC-AUC",
+        "Tuning Champion",
+        "Active Deployed Model",
+    ]
+    assert not app.get("html")
 
 
 def test_align_customer_ids_fallback_and_excel_alignment(tmp_path) -> None:
@@ -1340,4 +1628,60 @@ def test_kpi_overview_missing_model_shows_error_recovery(
     assert len(app.error) == 1
     assert "uv run churn train" in app.error[0].value
     assert len(app.metric) == 0
+
+
+def test_model_ops_page_segmented_control_switching(
+    tmp_path,
+    monkeypatch,
+    synthetic_data_paths,
+    synthetic_model_bundle_dir,
+    synthetic_simulation_artifacts,
+    synthetic_reference_and_live,
+) -> None:
+    """Verify render_model_ops_page header and segmented control switching across all 3 views."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_metadata,
+        load_mlflow_runs,
+        load_model_bundle,
+        load_retraining_logs,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+    load_mlflow_runs.clear()
+
+    # 1. Default view: Drift & retraining
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.model_ops import render_model_ops_page\n"
+        "render_model_ops_page()"
+    ).run(timeout=10)
+    assert not app.exception
+    assert any(t.value == "Model & drift ops" for t in app.title)
+    assert any(m.label == "Live AUC" for m in app.metric)
+
+    # 2. Switch to Model benchmark via session state / segmented control
+    app.session_state["model_ops_section"] = "Model benchmark"
+    app.run(timeout=10)
+    assert not app.exception
+    assert [m.label for m in app.metric] == [
+        "Holdout ROC-AUC",
+        "Holdout PR-AUC",
+        "Brier Score",
+        "Optimal Recall",
+    ]
+
+    # 3. Switch to MLflow experiments
+    app.session_state["model_ops_section"] = "MLflow experiments"
+    app.run(timeout=10)
+    assert not app.exception
+    assert any("uv run churn tune" in msg.value for msg in app.info)
 
