@@ -1,7 +1,7 @@
 # AGENTS.md — Final Project (Churn Retraining Pipeline)
 
 ## Project
-uv-managed Python project (Python 3.14). Core dependencies: `pandas`, `numpy`, `matplotlib`, `openpyxl`, `scikit-learn`, `xgboost`, `lightgbm`, `optuna`, `mlflow`, `fastapi`, `uvicorn`, `streamlit`, `plotly`, `joblib`, `shap`. Per [ADR 0001](docs/adr/0001-simulator-uses-production-model.md), the simulator loads the production-trained model artifact (`models/model.joblib`, falling back to `best_model.joblib`) produced by `final_project.pipeline` rather than a hand-rolled proxy.
+uv-managed Python project (Python 3.14). Core dependencies: `pandas`, `numpy`, `matplotlib`, `openpyxl`, `scikit-learn`, `xgboost`, `lightgbm`, `optuna`, `mlflow`, `fastapi`, `uvicorn`, `streamlit`, `plotly`, `joblib`, `shap`, `google-genai`, `httpx`. Per [ADR 0001](docs/adr/0001-simulator-uses-production-model.md), the simulator loads the production-trained model artifact (`models/model.joblib`, falling back to `best_model.joblib`) produced by `final_project.pipeline` rather than a hand-rolled proxy.
 
 ## How to run
 ```bash
@@ -11,7 +11,7 @@ uv run churn simulate
 ```
 Run from the project root. It reads `data/processed/X_features.csv` and `y_target.csv`, simulates 8 weekly batches with 2-week label lag, injects covariate + concept drift at weeks 5–8, and triggers retraining on performance decay via prequential (test-then-train) Live AUC. Outputs go to `data/live/`, `data/reference/`, `data/drift/`, and `models/retrained/`.
 
-A hermetic test suite of 217 tests across 25 test modules exists (`uv run pytest -q`). GitHub Actions CI (`.github/workflows/ci.yml`) runs `uv run ruff check .`, `uv run pytest -q`, and `docker build -t churnops:ci .` on pushes and PRs to `master`. Verify changes locally with `uv run ruff check .` and `uv run pytest -q`.
+A hermetic test suite of 251 tests across 26 test modules exists (`uv run pytest -q`). GitHub Actions CI (`.github/workflows/ci.yml`) runs `uv run ruff check .`, `uv run pytest -q`, and `docker build -t churnops:ci .` on pushes and PRs to `master`. Verify changes locally with `uv run ruff check .` and `uv run pytest -q`.
 
 ## Data paths (source of truth)
 - `data/processed/X_features.csv` — 7,043 × 27, all numeric, 0 NaNs
@@ -31,7 +31,7 @@ A hermetic test suite of 217 tests across 25 test modules exists (`uv run pytest
 Uses a strictly disjoint **30/15/55** split (30% pre-simulation baseline clone, 15% static reference, 55% streaming population) and strict **prequential (test-then-train)** `Live AUC` with zero in-sample leakage. No pre-drift retrains fire; retraining triggers at **week 7** (`performance decay: recent AUC 0.7720 < best 0.8587 - 0.05`, peak pre-drift `best_retrain_auc` `0.8587` at week 4). At week 8, the retrained model recovers to `0.8358` `Live AUC` vs `0.8122` for the frozen `never_retrain_auc_live` baseline, while `never_retrain_auc_reference` holds flat at `0.8308` AUC on the static reference slice. Drift starts at week 5 (`Monthly Charges` ×1.25, `Tenure Months` ×0.70, 30% label flip on high-charge retained), producing `psi_max` `2.7779` (driven by `Tenure Months`) and `psi_mean` `0.1713`.
 
 ## Repo layout
-- `src/final_project/` — production Python package (`churn` / `final-project` CLI, training, evaluation, SHAP explainability, drift/simulation, FastAPI serving, Streamlit dashboard)
+- `src/final_project/` — production Python package (`churn` / `final-project` CLI, training, evaluation, SHAP explainability, drift/simulation, `analytics.py` Streamlit-free cohort/ROI/What-If analytics, `copilot/` Operations & Retention Copilot, FastAPI serving including `POST /chat`, Streamlit dashboard with right-side Copilot drawer)
 - `docs/architecture.md` — canonical system architecture, module dependency map, CLI/API contracts, Docker/MLflow/CI setup, and subsystem ownership
 - `notebooks/cleaning_for_retraining.ipynb` — cleaning notebook (complete, verified)
 - `notebooks/simulate_retraining.py` — simulator script entrypoint

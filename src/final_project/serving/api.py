@@ -12,6 +12,7 @@ import zlib
 from fastapi import FastAPI, HTTPException, status
 from pydantic import ValidationError
 
+from final_project.copilot.service import CopilotService, create_default_copilot_service
 from final_project.registry import ModelBundle
 from final_project.explainability import explain_customer_instance, get_or_create_explainer
 from final_project.serving.schemas import (
@@ -23,6 +24,8 @@ from final_project.serving.schemas import (
     CustomerExplainResponse,
     DriverContribution,
     HealthResponse,
+    ChatRequest,
+    ChatResponse,
 )
 from final_project.serving.adapter import (
     resolve_to_dataframe,
@@ -57,6 +60,7 @@ _SHAP_EXPLAIN_ERRORS = (
     RuntimeError,
     ArithmeticError,
 )
+_COPILOT_INIT_ERRORS = (OSError, ValueError, KeyError)
 
 
 @asynccontextmanager
@@ -108,6 +112,42 @@ def get_explainer(bundle: ModelBundle) -> Any:
         explainer = get_or_create_explainer(bundle.model)
         app.state.explainer = explainer
     return explainer
+
+
+def get_copilot_service() -> CopilotService:
+    """Retrieve or lazily initialize the cached CopilotService instance."""
+    service = getattr(app.state, "copilot_service", None)
+    if service is not None:
+        return service
+
+    bundle = get_model_bundle()
+    explainer = get_explainer(bundle)
+
+    data_dir = Path(os.environ.get("CHURN_DATA_DIR", "data/processed"))
+    raw_excel_path = os.environ.get("CHURN_RAW_EXCEL", "data/raw/Telco_customer_churn.xlsx")
+    drift_path = Path(os.environ.get("CHURN_DRIFT_CSV", "data/drift/drift_metrics.csv"))
+    reference_path = Path(os.environ.get("CHURN_REFERENCE_CSV", "data/reference/X_reference.csv"))
+    live_features_dir = Path(os.environ.get("CHURN_LIVE_FEATURES_DIR", "data/live/features"))
+
+    try:
+        service = create_default_copilot_service(
+            bundle=bundle,
+            explainer=explainer,
+            data_dir=data_dir,
+            raw_excel_path=raw_excel_path,
+            drift_path=drift_path,
+            reference_path=reference_path,
+            live_features_dir=live_features_dir,
+        )
+    except _COPILOT_INIT_ERRORS as exc:
+        logger.error("Failed to initialize CopilotService from %s: %s", data_dir, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Copilot service unavailable: {exc}",
+        )
+
+    app.state.copilot_service = service
+    return service
 
 
 @app.get(
@@ -332,4 +372,20 @@ def explain_customer(request: CustomerPredictionRequest) -> CustomerExplainRespo
         top_protective_factor=top_prot,
         attribution_method=explanation.attribution_method,
     )
+
+
+@app.post(
+    "/chat",
+    response_model=ChatResponse,
+    tags=["Copilot"],
+    summary="Stateless Operations & Retention Copilot turn",
+)
+def chat_with_copilot(request: ChatRequest) -> ChatResponse:
+    """Execute one stateless Operations & Retention Copilot turn with grounded read-only tools.
+
+    Always returns HTTP 200 (with ``provider_used="unavailable"`` when cloud LLM providers are
+    unconfigured or unreachable) so callers never receive an unhandled 500 on provider outages.
+    """
+    service = get_copilot_service()
+    return service.chat(request)
 

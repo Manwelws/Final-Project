@@ -10,6 +10,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from final_project.dashboard.copilot_drawer import render_copilot_header_controls
 from final_project.dashboard.state import (
     CONTRACT_OPTIONS,
     PAYMENT_METHOD_OPTIONS,
@@ -431,6 +432,7 @@ def render_retention_triage_page() -> None:
     render_page_header(
         "Customer triage",
         "Search scored holdout accounts, inspect individual SHAP risk drivers, and test counterfactual retention levers.",
+        right_slot=lambda: render_copilot_header_controls("Customer triage"),
     )
 
     try:
