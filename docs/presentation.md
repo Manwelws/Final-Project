@@ -142,18 +142,19 @@
   - Customer behavior changes over time (Covariate Drift), and billing policies alter customer loyalty (Concept Drift).
   - Ground-truth churn labels arrive with a **2-week label lag**.
 * **ChurnOps Closed-Loop Simulator (`simulate_retraining.py`)**:
+  - Uses a strictly **disjoint 30/15/55 split** (30% pre-simulation Week-0 baseline clone, 15% static reference holdout, 55% streaming population) and scores `Live AUC` strictly **prequentially (test-then-train)** with zero in-sample leakage.
   - Simulates 8 chronological weekly batches under live conditions.
-  - **Weeks 1–4**: Baseline steady-state operation.
+  - **Weeks 1–4**: Baseline steady-state operation (peak pre-drift `Live AUC` `0.8587` at Week 4; zero false retrains).
   - **Weeks 5–8**: Synthetic covariate drift (charges ×1.25, tenure ×0.70) and concept drift (30% label flip on high charges).
 * **Dual Monitoring Triggers**:
   1. **Unsupervised Drift**: Population Stability Index (PSI) computed on streaming features (`PSI >= 0.25` → Significant Shift).
-  2. **Supervised Performance Decay**: Rolling live 2-week ROC-AUC decay (`AUC_recent < AUC_best - 0.05`, strict).
-* **Week 5 Drift Attribution**:
-  - `psi_max` 4.3499 driven by **`Tenure Months`** (not `Monthly Charges`); `psi_mean` 0.2288.
-  - Retraining triggers at **Week 3** (initial warm-up), **Week 5**, and **Week 7** under performance decay.
-  - **Never-retrain baseline** holds flat at **0.8363 AUC** on static reference.
+  2. **Supervised Performance Decay**: Prequential `Live AUC` decay (`AUC_recent < AUC_best - 0.05`, strict), benchmarked apples-to-apples against `never_retrain_auc_live`.
+* **Week 5 Drift Attribution & Trigger Timeline**:
+  - `psi_max` `2.7779` driven by **`Tenure Months`** (not `Monthly Charges`); `psi_mean` `0.1713`.
+  - Zero pre-drift retrains; retraining triggers at **Week 7** (`recent AUC 0.7720 < best 0.8587 - 0.05`).
+  - **Never-retrain baseline** holds flat at **`0.8308` AUC** on static reference (`never_retrain_auc_reference`) and drops to **`0.8122`** on Week 8 live data (`never_retrain_auc_live`).
 * **Speaker Script**:
-  > *"In ADR 0001, we replaced toy simulator equations with our actual production model. We simulated an 8-week production lifecycle with a realistic 2-week label lag. When covariate and concept drift were injected in week 5, our unsupervised PSI jumped, driven by Tenure Months, and our rolling performance decay detector automatically triggered retraining cycles at weeks 3, 5, and 7, preventing model obsolescence."*
+  > *"In ADR 0001, we replaced toy simulator equations with a clean Week-0 clone of our production estimator trained on a disjoint 30% baseline slice, keeping 15% for static reference and 55% for streaming. We evaluate Live AUC strictly prequentially—test-then-train—with zero leakage. When covariate and concept drift hit in week 5, unsupervised PSI jumps to 2.7779 (driven by Tenure Months), and once delayed labels confirm performance decay at week 7 (0.7720 vs 0.8587 peak), automated retraining fires and lifts week 8 out-of-sample AUC to 0.8358 versus 0.8122 for the frozen baseline."*
 
 ---
 
@@ -164,8 +165,8 @@
   $$w_i = 0.85^{\text{weeks\_old}}$$
   - Recent live data receives full weight ($w=1.0$), while older historical batches decay smoothly.
 * **Simulation Verification**:
-  - Model adapted rapidly to flipped labels, lifting live recent AUC back up while maintaining reference generalization.
-  - Week 5: recent AUC 0.8630; Week 7: recent AUC 0.8377; best AUC 0.9702 (Week 3).
+  - Model adapted rapidly to flipped labels on unseen post-drift batches, outperforming the frozen baseline apples-to-apples on live data.
+  - Peak pre-drift `Live AUC` `0.8587` (Week 4); Week 7 trigger at `0.7720`; Week 8 honest out-of-sample recovery to **`0.8358`** vs frozen `never_retrain_auc_live` **`0.8122`** (+0.0236 AUC).
 * **Speaker Script**:
   > *"When retraining, we apply exponential sample decay with a factor of 0.85. This ensures the model prioritizes newly adapted customer behaviors while maintaining stability against overfitting, creating an autonomous self-healing machine learning lifecycle."*
 
@@ -209,7 +210,7 @@
   - Load customer preset **"High Risk New Customer"** (Tenure 2 months, Month-to-month, Fiber optic, Electronic check, $89.50/month).
   - Demonstrate changing Contract from "Month-to-month" to "Two year" → Risk score drops from **0.89 (High)** to **0.37 (Medium)** (instant retention strategy validation).
 * **Step 3: Continuous Retraining Verification**
-  - Display the drift timeline in Page 3 showing the week 5 PSI jump (driven by Tenure Months) and retraining triggers at weeks 3, 5, and 7.
+  - Display the drift timeline in Page 3 showing the week 5 PSI jump (driven by `Tenure Months`, `psi_max` `2.7779`), automated retraining trigger at **Week 7** (`0.7720`), and Week 8 out-of-sample recovery (`0.8358` vs frozen `0.8122`).
 * **Speaker Script**:
   > *"During our live demo, we show how an agent enters a high-risk customer profile. The model flags them as High risk with an 89% churn probability. The agent tests an intervention: offering a two-year contract discount. Immediately, the API recalculates risk from 0.89 down to 0.37, moving the customer from High to Medium tier, validating the exact business action required to retain the account."*
 
@@ -247,13 +248,13 @@
 
 ### Q5: How is data drift handled in production?
 > **Answer**:  
-> *"We utilize a dual-trigger architecture. First, unsupervised Population Stability Index (PSI) monitors streaming feature distributions against a reference baseline without needing labels. If PSI >= 0.25, a drift alert is logged (at week 5, psi_max 4.3499 driven by Tenure Months). Second, as delayed labels arrive, rolling live ROC-AUC is measured against the best historical performance. If AUC drops by strictly more than 0.05 (e.g. week 5 recent AUC 0.8630 < best 0.9702 - 0.05), automated retraining is triggered using exponential sample decay ($0.85^{\text{weeks\_old}}$) so the model prioritizes newly adapted customer patterns while retaining core historical relationships."*
+> *"We utilize a dual-trigger architecture backed by a zero-leakage 30/15/55 split. First, unsupervised Population Stability Index (PSI) monitors streaming feature distributions against a reference baseline without needing labels. If PSI >= 0.25, a drift alert is logged (at week 5, `psi_max` `2.7779` driven by `Tenure Months`, `psi_mean` `0.1713`). Second, as delayed labels arrive, prequential (test-then-train) Live ROC-AUC is measured against the best historical performance before those labels ever enter retraining. If AUC drops by strictly more than 0.05 (at week 7, recent AUC `0.7720 < best 0.8587 - 0.05`), automated retraining is triggered using exponential sample decay ($0.85^{\text{weeks\_old}}$), lifting week 8 out-of-sample Live AUC to `0.8358` compared to `0.8122` for the frozen baseline."*
 
 ---
 
 ## 🛠️ Verification Checklist for Presentation Day
 
-- [x] Test suite passing: `uv run pytest -q` (**185/185 passing**).
+- [x] Test suite passing: `uv run pytest -q` (**200/200 passing**).
 - [x] Retraining simulator operational: `uv run python notebooks/simulate_retraining.py`.
 - [x] Streamlit dashboard operational: `uv run streamlit run src/final_project/dashboard/app.py`.
 - [x] FastAPI microservice operational: `uv run uvicorn final_project.serving.api:app --reload`.

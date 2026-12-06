@@ -501,21 +501,48 @@ def test_metadata_metrics_and_threshold_doc_parity() -> None:
 
 
 def test_drift_metrics_doc_parity() -> None:
-    """Living docs match drift/retraining values recorded in data/drift/drift_metrics.csv."""
+    """Living docs match zero-leakage drift/retraining values in data/drift/drift_metrics.csv."""
     with (REPO_ROOT / "data/drift/drift_metrics.csv").open(encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or []
+        rows = list(reader)
+
+    assert "never_retrain_auc_live" in fieldnames, (
+        "drift_metrics.csv is missing 'never_retrain_auc_live' column"
+    )
 
     by_week = {int(r["week"]): r for r in rows}
+    labeled_rows = [r for r in rows if int(r["n_labeled"]) > 0]
+    assert labeled_rows, "drift_metrics.csv has no labeled weeks"
+    for r in labeled_rows:
+        assert r["never_retrain_auc_live"] not in (None, ""), (
+            f"Week {r['week']} is missing non-null never_retrain_auc_live"
+        )
+
     retrained_weeks = [w for w, r in sorted(by_week.items()) if r["retrained"] == "True"]
-    assert retrained_weeks == [3, 5, 7], f"Unexpected retrained weeks in CSV: {retrained_weeks}"
+    drift_start_week = 5
+    assert all(w > drift_start_week for w in retrained_weeks), (
+        f"False pre-drift or immediate-onset retrain detected in CSV: {retrained_weeks}"
+    )
+    assert 3 not in retrained_weeks and 5 not in retrained_weeks, (
+        f"Unexpected pre-drift/Week 5 retrain in CSV: {retrained_weeks}"
+    )
+    assert 7 in retrained_weeks, f"Expected Week 7 retrain in CSV, got {retrained_weeks}"
 
     w5 = by_week[5]
     w7 = by_week[7]
-    never_retrain_auc = f"{float(w5['never_retrain_auc_reference']):.4f}"
-    retrain_auc_tokens = (
-        f"{float(w5['retrain_model_auc_recent']):.4f}",
-        f"{float(w5['best_retrain_auc']):.4f}",
+    w8 = by_week[8]
+    assert float(w8["retrain_model_auc_recent"]) > float(w8["never_retrain_auc_live"]), (
+        f"Expected Week 8 honest recovery (retrained > frozen live baseline), "
+        f"got {w8['retrain_model_auc_recent']} <= {w8['never_retrain_auc_live']}"
+    )
+
+    never_retrain_ref_auc = f"{float(w5['never_retrain_auc_reference']):.4f}"
+    w7_w8_auc_tokens = (
         f"{float(w7['retrain_model_auc_recent']):.4f}",
+        f"{float(w7['best_retrain_auc']):.4f}",
+        f"{float(w8['retrain_model_auc_recent']):.4f}",
+        f"{float(w8['never_retrain_auc_live']):.4f}",
     )
     psi_tokens = (
         f"{float(w5['psi_max']):.4f}",
@@ -533,16 +560,16 @@ def test_drift_metrics_doc_parity() -> None:
             )
 
     _assert_tokens_in_docs(
-        docs, (never_retrain_auc,), source_label="drift_metrics.csv", numeric_boundary=True
+        docs, (never_retrain_ref_auc,), source_label="drift_metrics.csv", numeric_boundary=True
     )
     _assert_tokens_in_docs(
-        {"AGENTS.md": docs["AGENTS.md"], "docs/presentation.md": docs["docs/presentation.md"]},
-        retrain_auc_tokens,
+        docs,
+        w7_w8_auc_tokens,
         source_label="drift_metrics.csv",
         numeric_boundary=True,
     )
     _assert_tokens_in_docs(
-        {"README.md": docs["README.md"], "docs/presentation.md": docs["docs/presentation.md"]},
+        docs,
         psi_tokens,
         source_label="drift_metrics.csv",
         numeric_boundary=True,
@@ -559,6 +586,32 @@ def test_documented_test_module_count_matches_repo() -> None:
     assert f"across {actual_modules} test modules" in agents_text
     assert f"across {actual_modules} modules" in readme_text
     assert f"across `{actual_modules}` `tests/test_*.py` files" in arch_text
+
+
+def test_glossary_and_adr_0001_day1_terms() -> None:
+    """GLOSSARY.md and ADR 0001 define Day 1 domain terms and zero-leakage simulation rules."""
+    glossary_text = (REPO_ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+    adr_text = (
+        REPO_ROOT / "docs/adr/0001-simulator-uses-production-model.md"
+    ).read_text(encoding="utf-8")
+
+    for term in (
+        "**Operational Risk Tier**",
+        "**Operations & Retention Copilot**",
+        "**Counterfactual What-If Simulation**",
+        "**Live AUC**",
+    ):
+        assert term in glossary_text, f"GLOSSARY.md is missing term {term}"
+
+    assert "prequential" in glossary_text.lower(), "GLOSSARY.md Live AUC must specify prequential scoring"
+    assert "test-then-train" in glossary_text.lower(), "GLOSSARY.md Live AUC must specify test-then-train"
+    assert "never_retrain_auc_live" in glossary_text, "GLOSSARY.md Live AUC must reference never_retrain_auc_live"
+
+    assert "30%" in adr_text, "ADR 0001 must document the disjoint 30% baseline partition"
+    assert "disjoint" in adr_text.lower(), "ADR 0001 must document disjoint partitioning"
+    assert "clone" in adr_text.lower(), "ADR 0001 must document fitting a clean baseline clone"
+    assert "prequential" in adr_text.lower(), "ADR 0001 must document prequential scoring"
+    assert "test-then-train" in adr_text.lower(), "ADR 0001 must document test-then-train scoring"
 
 
 def test_slugify_github_heading_strips_emoji_without_leading_hyphen() -> None:
