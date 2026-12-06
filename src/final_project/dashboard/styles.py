@@ -1,324 +1,180 @@
-"""Dashboard styling, theme tokens, and custom CSS design system."""
+"""Light-mode dashboard theme tokens, Plotly styling, native layout helpers, and formatters."""
 
 from __future__ import annotations
 
-import streamlit as st
-import plotly.graph_objects as go
+from collections.abc import Callable
+from typing import Any
 
-# Color Palette Tokens
-COLORS = {
-    "bg_dark": "#0B0F19",
-    "surface": "#111827",
-    "surface_card": "rgba(17, 24, 39, 0.72)",
-    "border": "rgba(255, 255, 255, 0.08)",
-    "primary": "#3B82F6",
-    "primary_gradient": "linear-gradient(135deg, #3B82F6 0%, #8B5CF6 100%)",
-    "secondary": "#8B5CF6",
-    "success": "#10B981",
-    "warning": "#F59E0B",
-    "danger": "#EF4444",
-    "text_main": "#F9FAFB",
-    "text_muted": "#9CA3AF",
+import plotly.graph_objects as go
+import streamlit as st
+
+# Locked Light-Mode Color Palette Tokens (aligned with .streamlit/config.toml)
+COLORS: dict[str, str] = {
+    "bg": "#FFFFFF",
+    "surface": "#F4F6F8",
+    "surface_subtle": "#F8FAFC",
+    "border": "#E5E7EB",
+    "primary": "#0284C7",
+    "success": "#059669",
+    "warning": "#D97706",
+    "danger": "#E11D48",
+    "violet": "#7C3AED",
+    "cyan": "#0891B2",
+    "gray": "#6B7280",
+    "text_main": "#111827",
+    "text_muted": "#4B5563",
     "text_subtle": "#6B7280",
 }
 
-CUSTOM_CSS = f"""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap');
+RISK_BADGE_COLORS: dict[str, str] = {
+    "High": "red",
+    "Medium": "orange",
+    "Low": "green",
+}
 
-html, body, [class*="css"] {{
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    color: {COLORS['text_main']};
-}}
+RISK_HEX_COLORS: dict[str, str] = {
+    "High": "#E11D48",
+    "Medium": "#D97706",
+    "Low": "#059669",
+}
 
-h1, h2, h3, h4, h5, h6 {{
-    font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif !important;
-    font-weight: 700 !important;
-    letter-spacing: -0.02em !important;
-}}
+STATUS_BADGE_COLORS: dict[str, str] = {
+    "API Connected": "green",
+    "Standalone": "gray",
+    "PSI Alert": "orange",
+    "Retrained": "blue",
+    "Stable": "green",
+}
 
-/* Main App Container Styling */
-.stApp {{
-    background: radial-gradient(circle at 15% 15%, #131B2E 0%, {COLORS['bg_dark']} 55%, #050811 100%);
-    background-attachment: fixed;
-}}
-
-/* Custom Scrollbars */
-::-webkit-scrollbar {{
-    width: 6px;
-    height: 6px;
-}}
-::-webkit-scrollbar-track {{
-    background: #0B0F19;
-}}
-::-webkit-scrollbar-thumb {{
-    background: #1F2937;
-    border-radius: 3px;
-}}
-::-webkit-scrollbar-thumb:hover {{
-    background: #374151;
-}}
-
-/* Glassmorphism Cards */
-.glass-card {{
-    background: {COLORS['surface_card']};
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid {COLORS['border']};
-    border-radius: 14px;
-    padding: 1.25rem 1.5rem;
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
-    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}}
-
-.glass-card:hover {{
-    transform: translateY(-2px);
-    border-color: rgba(59, 130, 246, 0.25);
-    box-shadow: 0 12px 36px rgba(59, 130, 246, 0.12);
-}}
-
-/* Metric Card Layout */
-.metric-container {{
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-}}
-
-.metric-header {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}}
-
-.metric-label {{
-    font-family: 'Outfit', sans-serif;
-    font-size: 0.82rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: {COLORS['text_muted']};
-}}
-
-.metric-value {{
-    font-family: 'Outfit', sans-serif;
-    font-size: 2rem;
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    line-height: 1.15;
-    background: linear-gradient(135deg, #FFFFFF 30%, #D1D5DB 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-}}
-
-.metric-delta {{
-    font-size: 0.78rem;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.15rem 0.55rem;
-    border-radius: 9999px;
-    width: fit-content;
-}}
-
-.delta-positive {{
-    background: rgba(16, 185, 129, 0.15);
-    color: {COLORS['success']};
-    border: 1px solid rgba(16, 185, 129, 0.3);
-}}
-
-.delta-negative {{
-    background: rgba(239, 68, 68, 0.15);
-    color: {COLORS['danger']};
-    border: 1px solid rgba(239, 68, 68, 0.3);
-}}
-
-.delta-neutral {{
-    background: rgba(59, 130, 246, 0.15);
-    color: {COLORS['primary']};
-    border: 1px solid rgba(59, 130, 246, 0.3);
-}}
-
-.metric-subtext {{
-    font-size: 0.75rem;
-    color: {COLORS['text_subtle']};
-    margin-top: 0.15rem;
-}}
-
-/* Hero Section */
-.hero-wrapper {{
-    padding: 1.5rem 0 1.25rem 0;
-    margin-bottom: 1rem;
-    border-bottom: 1px solid {COLORS['border']};
-}}
-
-.hero-pill {{
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.75rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: #60A5FA;
-    background: rgba(37, 99, 235, 0.14);
-    border: 1px solid rgba(96, 165, 250, 0.28);
-    padding: 0.25rem 0.75rem;
-    border-radius: 9999px;
-    margin-bottom: 0.75rem;
-}}
-
-.hero-title {{
-    font-size: 2.25rem;
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    margin-bottom: 0.4rem;
-    background: linear-gradient(135deg, #FFFFFF 0%, #93C5FD 50%, #C4B5FD 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-}}
-
-.hero-subtitle {{
-    font-size: 0.98rem;
-    color: {COLORS['text_muted']};
-    max-width: 800px;
-    line-height: 1.5;
-}}
-
-/* Sidebar Customization */
-[data-testid="stSidebar"] {{
-    background-color: #080B12 !important;
-    border-right: 1px solid {COLORS['border']};
-}}
-
-/* Streamlit Selectboxes, Inputs & Sliders */
-.stSelectbox > div > div, .stTextInput > div > div > input {{
-    background-color: #111827 !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    border-radius: 8px !important;
-    color: #F9FAFB !important;
-}}
-
-.stSelectbox > div > div:focus-within, .stTextInput > div > div > input:focus {{
-    border-color: {COLORS['primary']} !important;
-    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2) !important;
-}}
-
-/* Badge Component */
-.badge {{
-    display: inline-block;
-    padding: 0.2rem 0.6rem;
-    border-radius: 6px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-}}
-
-.badge-emerald {{ background: rgba(16, 185, 129, 0.18); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.35); }}
-.badge-amber {{ background: rgba(245, 158, 11, 0.18); color: #FBBF24; border: 1px solid rgba(245, 158, 11, 0.35); }}
-.badge-crimson {{ background: rgba(239, 68, 68, 0.18); color: #F87171; border: 1px solid rgba(239, 68, 68, 0.35); }}
-.badge-blue {{ background: rgba(59, 130, 246, 0.18); color: #60A5FA; border: 1px solid rgba(59, 130, 246, 0.35); }}
-.badge-purple {{ background: rgba(139, 92, 246, 0.18); color: #A78BFA; border: 1px solid rgba(139, 92, 246, 0.35); }}
-
-</style>
-"""
+CHART_HEIGHT_COMPACT: int = 340
+CHART_HEIGHT_WIDE: int = 380
 
 
-def apply_custom_styles() -> None:
-    """Inject global CSS stylesheets and fonts into Streamlit."""
-    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+def get_plotly_layout_defaults(height: int | None = None) -> dict[str, Any]:
+    """Return unified light-mode layout defaults for Plotly figures."""
+    layout: dict[str, Any] = {
+        "template": "plotly_white",
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "font": {
+            "family": "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, sans-serif",
+            "color": COLORS["text_main"],
+            "size": 12,
+        },
+        "margin": {"l": 40, "r": 24, "t": 56, "b": 40},
+        "legend": {
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.08,
+            "xanchor": "left",
+            "x": 0.0,
+            "bgcolor": "rgba(0,0,0,0)",
+            "font": {"color": COLORS["text_muted"], "size": 12},
+        },
+        "hoverlabel": {
+            "bgcolor": COLORS["bg"],
+            "bordercolor": COLORS["border"],
+            "font": {"color": COLORS["text_main"], "size": 12},
+        },
+    }
+    if height is not None:
+        layout["height"] = height
+    return layout
 
 
-def get_plotly_layout_defaults() -> dict:
-    """Return unified dark-mode layout defaults for Plotly figures."""
-    return dict(
-        template="plotly_dark",
-        paper_bgcolor="rgba(17, 24, 39, 0)",
-        plot_bgcolor="rgba(17, 24, 39, 0.4)",
-        font=dict(family="Inter, sans-serif", color="#D1D5DB", size=12),
-        margin=dict(l=40, r=40, t=50, b=40),
-        xaxis=dict(
-            gridcolor="#1F2937",
-            zerolinecolor="#374151",
-            showline=True,
-            linecolor="#374151",
-        ),
-        yaxis=dict(
-            gridcolor="#1F2937",
-            zerolinecolor="#374151",
-            showline=True,
-            linecolor="#374151",
-        ),
-        legend=dict(
-            bgcolor="rgba(17, 24, 39, 0.8)",
-            bordercolor="rgba(255, 255, 255, 0.08)",
-            borderwidth=1,
-        ),
+def style_plotly_figure(fig: go.Figure, *, height: int | None = None) -> go.Figure:
+    """Apply consistent light-mode styling to a Plotly figure while preserving titles and ranges."""
+    fig.update_layout(**get_plotly_layout_defaults(height=height))
+    fig.update_xaxes(
+        showgrid=False,
+        zeroline=False,
+        showline=True,
+        linecolor=COLORS["border"],
+        tickfont={"color": COLORS["text_muted"]},
+        title_font={"color": COLORS["text_muted"]},
     )
-
-
-def style_plotly_figure(fig: go.Figure) -> go.Figure:
-    """Apply consistent styling and dark palette to any Plotly figure."""
-    fig.update_layout(**get_plotly_layout_defaults())
+    fig.update_yaxes(
+        showgrid=True,
+        gridcolor=COLORS["border"],
+        zeroline=False,
+        showline=False,
+        tickfont={"color": COLORS["text_muted"]},
+        title_font={"color": COLORS["text_muted"]},
+    )
     return fig
 
 
-def render_hero(title: str, subtitle: str, badge: str | None = None) -> None:
-    """Render a modern hero header banner with title, subtitle and optional pill badge."""
-    badge_html = f'<div class="hero-pill">{badge}</div>' if badge else ""
-    html = (
-        f'<div class="hero-wrapper">'
-        f'{badge_html}'
-        f'<div class="hero-title">{title}</div>'
-        f'<div class="hero-subtitle">{subtitle}</div>'
-        f'</div>'
-    )
-    if hasattr(st, "html"):
-        st.html(html)
-    else:
-        st.markdown(html, unsafe_allow_html=True)
-
-
-def render_metric_card(
-    label: str,
-    value: str,
-    delta: str | None = None,
-    delta_variant: str = "positive",
-    subtext: str | None = None,
-    icon: str | None = None,
+def render_page_header(
+    title: str,
+    subtitle: str,
     *,
-    delta_type: str | None = None,
-    sublabel: str | None = None,
+    right_slot: Callable[[], None] | None = None,
 ) -> None:
-    """Render a premium glassmorphic KPI card with delta pill and subtext."""
-    effective_variant = delta_type if delta_type is not None else delta_variant
-    effective_subtext = sublabel if sublabel is not None else subtext
+    """Render a native Streamlit page header with optional right-aligned status slot."""
+    with st.container(
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+    ):
+        with st.container():
+            st.title(title)
+            st.caption(subtitle)
+        if right_slot is not None:
+            with st.container(width="content"):
+                right_slot()
 
-    delta_class = f"delta-{effective_variant}"
-    delta_html = f'<span class="metric-delta {delta_class}">{delta}</span>' if delta else ""
-    subtext_html = f'<div class="metric-subtext">{effective_subtext}</div>' if effective_subtext else ""
-    icon_html = f"<span>{icon}</span>" if icon else ""
 
-    html = (
-        f'<div class="glass-card">'
-        f'<div class="metric-container">'
-        f'<div class="metric-header">'
-        f'<span class="metric-label">{label}</span>'
-        f'{icon_html}'
-        f'</div>'
-        f'<div class="metric-value">{value}</div>'
-        f'<div style="display: flex; align-items: center; justify-content: space-between; margin-top: 0.25rem;">'
-        f'{delta_html}'
-        f'</div>'
-        f'{subtext_html}'
-        f'</div>'
-        f'</div>'
+def render_missing_model_error(detail: str | None = None) -> None:
+    """Render a crisp missing-model error banner with recovery command and halt page execution."""
+    message = (
+        "Production model artifact is unavailable. "
+        "Train the model first by running `uv run churn train` from the project root."
     )
-    if hasattr(st, "html"):
-        st.html(html)
-    else:
-        st.markdown(html, unsafe_allow_html=True)
+    if detail:
+        message = f"{message}\n\nDetails: `{detail}`"
+    st.error(message)
+    st.stop()
 
 
+def format_currency_whole(value: float) -> str:
+    """Format portfolio currency amounts as whole dollars (e.g., '$12,340', '-$1,235')."""
+    rounded = round(float(value))
+    if rounded < 0:
+        return f"-${abs(rounded):,}"
+    return f"${rounded:,}"
 
+
+def format_monthly_charge(value: float) -> str:
+    """Format per-customer monthly charges with 2 decimal places (e.g., '$90.35/mo')."""
+    amount = float(value)
+    if amount < 0:
+        return f"-${abs(amount):,.2f}/mo"
+    return f"${amount:,.2f}/mo"
+
+
+def format_prob(value: float) -> str:
+    """Format churn probabilities as percentages with 1 decimal place (e.g., '71.0%')."""
+    return f"{float(value) * 100.0:.1f}%"
+
+
+def format_pp_delta(delta_pp: float) -> str:
+    """Format percentage-point deltas with 1 decimal place (e.g., '-62.0 pp', '+5.2 pp', '0.0 pp')."""
+    val = float(delta_pp)
+    if abs(val) < 0.05:
+        return "0.0 pp"
+    return f"{val:+.1f} pp"
+
+
+def format_auc(value: float) -> str:
+    """Format ROC-AUC / PR-AUC metrics with 3 decimal places (e.g., '0.842')."""
+    return f"{float(value):.3f}"
+
+
+def format_psi(value: float) -> str:
+    """Format Population Stability Index (PSI) values with 2 decimal places (e.g., '0.31')."""
+    return f"{float(value):.2f}"
+
+
+def format_count(value: int | float) -> str:
+    """Format integer counts with thousands separators (e.g., '1,409')."""
+    return f"{int(round(float(value))):,}"

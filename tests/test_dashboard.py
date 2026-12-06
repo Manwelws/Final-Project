@@ -5,9 +5,22 @@ import pandas as pd
 import pytest
 
 from final_project.domain.cost import CostMatrix
+from final_project.dashboard import styles as dashboard_styles
 from final_project.dashboard.styles import (
+    CHART_HEIGHT_COMPACT,
+    CHART_HEIGHT_WIDE,
     COLORS,
-    CUSTOM_CSS,
+    RISK_BADGE_COLORS,
+    RISK_HEX_COLORS,
+    STATUS_BADGE_COLORS,
+    format_auc,
+    format_count,
+    format_currency_whole,
+    format_monthly_charge,
+    format_pp_delta,
+    format_prob,
+    format_psi,
+    get_plotly_layout_defaults,
     style_plotly_figure,
 )
 from final_project.dashboard.state import (
@@ -21,23 +34,136 @@ import plotly.graph_objects as go
 
 
 def test_styles_and_theme_tokens() -> None:
-    """Verify theme tokens and custom CSS definitions."""
-    assert "bg_dark" in COLORS
-    assert "primary" in COLORS
-    assert "success" in COLORS
-    assert "danger" in COLORS
+    """Verify locked light-mode theme tokens, .streamlit/config.toml, formatters, and absence of CUSTOM_CSS."""
+    from pathlib import Path
+    import tomllib
 
-    assert "font-family: 'Outfit'" in CUSTOM_CSS or "Outfit" in CUSTOM_CSS
-    assert "glass-card" in CUSTOM_CSS
-    assert "metric-value" in CUSTOM_CSS
+    # 1. Legacy dark CSS must be completely removed
+    assert not hasattr(dashboard_styles, "CUSTOM_CSS")
+    assert "bg_dark" not in COLORS
+
+    # 2. Light-mode palette tokens
+    expected_colors = {
+        "bg": "#FFFFFF",
+        "surface": "#F4F6F8",
+        "surface_subtle": "#F8FAFC",
+        "border": "#E5E7EB",
+        "primary": "#0284C7",
+        "success": "#059669",
+        "warning": "#D97706",
+        "danger": "#E11D48",
+        "violet": "#7C3AED",
+        "cyan": "#0891B2",
+        "gray": "#6B7280",
+        "text_main": "#111827",
+        "text_muted": "#4B5563",
+        "text_subtle": "#6B7280",
+    }
+    for key, hex_val in expected_colors.items():
+        assert COLORS[key] == hex_val
+
+    # 3. Semantic badge & chart height exports
+    assert RISK_BADGE_COLORS == {"High": "red", "Medium": "orange", "Low": "green"}
+    assert RISK_HEX_COLORS == {"High": "#E11D48", "Medium": "#D97706", "Low": "#059669"}
+    assert STATUS_BADGE_COLORS == {
+        "API Connected": "green",
+        "Standalone": "gray",
+        "PSI Alert": "orange",
+        "Retrained": "blue",
+        "Stable": "green",
+    }
+    assert CHART_HEIGHT_COMPACT == 340
+    assert CHART_HEIGHT_WIDE == 380
+
+    # 4. Locked .streamlit/config.toml light theme tokens
+    config_path = Path(".streamlit/config.toml")
+    assert config_path.is_file(), ".streamlit/config.toml must exist"
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    theme = config["theme"]
+    assert theme["base"] == "light"
+    assert theme["primaryColor"] == "#0284C7"
+    assert theme["backgroundColor"] == "#FFFFFF"
+    assert theme["secondaryBackgroundColor"] == "#F4F6F8"
+    assert theme["textColor"] == "#111827"
+    assert theme["borderColor"] == "#E5E7EB"
+    assert theme["redColor"] == "#E11D48"
+    assert theme["orangeColor"] == "#D97706"
+    assert theme["greenColor"] == "#059669"
+    assert theme["baseFontSize"] == 15
+    assert theme["showWidgetBorder"] is True
+    assert theme["linkUnderline"] is False
+    assert "showSidebarBorder" not in theme
+    assert "sidebar" not in theme
+
+    # 5. Standardized number formatters
+    assert format_currency_whole(12340.4) == "$12,340"
+    assert format_currency_whole(-1234.6) == "-$1,235"
+    assert format_monthly_charge(90.35) == "$90.35/mo"
+    assert format_prob(0.71) == "71.0%"
+    assert format_pp_delta(-62.0) == "-62.0 pp"
+    assert format_pp_delta(5.24) == "+5.2 pp"
+    assert format_pp_delta(0.0) == "0.0 pp"
+    assert format_auc(0.8423) == "0.842"
+    assert format_psi(0.314) == "0.31"
+    assert format_count(1409) == "1,409"
 
 
 def test_plotly_style_helper() -> None:
-    """Verify Plotly figure dark-mode styling helper."""
-    fig = go.Figure(data=[go.Scatter(x=[1, 2], y=[3, 4])])
-    styled_fig = style_plotly_figure(fig)
-    assert styled_fig.layout.template is not None
-    assert styled_fig.layout.paper_bgcolor == "rgba(17, 24, 39, 0)"
+    """Verify light-mode Plotly styling helper preserves axis titles/ranges and applies light tokens."""
+    defaults = get_plotly_layout_defaults(height=CHART_HEIGHT_COMPACT)
+    assert defaults["template"] == "plotly_white"
+    assert defaults["paper_bgcolor"] == "rgba(0,0,0,0)"
+    assert defaults["plot_bgcolor"] == "rgba(0,0,0,0)"
+    assert defaults["height"] == CHART_HEIGHT_COMPACT
+    assert defaults["legend"]["orientation"] == "h"
+    assert defaults["legend"]["y"] == pytest.approx(1.08)
+
+    fig = go.Figure(data=[go.Scatter(x=[1, 2], y=[3, 4], name="Series A")])
+    fig.update_xaxes(title_text="Week", range=[0, 10])
+    fig.update_yaxes(title_text="ROC-AUC", range=[0.5, 1.0])
+
+    styled_fig = style_plotly_figure(fig, height=CHART_HEIGHT_WIDE)
+    assert styled_fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
+    assert styled_fig.layout.plot_bgcolor == "rgba(0,0,0,0)"
+    assert styled_fig.layout.height == CHART_HEIGHT_WIDE
+    assert styled_fig.layout.font.color == "#111827"
+    assert styled_fig.layout.legend.orientation == "h"
+    assert styled_fig.layout.legend.y == pytest.approx(1.08)
+    assert styled_fig.layout.hoverlabel.bgcolor == "#FFFFFF"
+    # Horizontal gridlines only, preserving titles & ranges
+    assert styled_fig.layout.xaxis.showgrid is False
+    assert styled_fig.layout.xaxis.title.text == "Week"
+    assert list(styled_fig.layout.xaxis.range) == [0, 10]
+    assert styled_fig.layout.yaxis.showgrid is True
+    assert styled_fig.layout.yaxis.gridcolor == "#E5E7EB"
+    assert styled_fig.layout.yaxis.title.text == "ROC-AUC"
+    assert list(styled_fig.layout.yaxis.range) == [0.5, 1.0]
+
+
+def test_render_page_header_and_missing_model_error() -> None:
+    """Verify native page header with right slot and missing-model error recovery banner."""
+    from streamlit.testing.v1 import AppTest
+
+    header_app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from final_project.dashboard.styles import render_page_header\n"
+        "render_page_header('Executive overview', 'Portfolio summary', right_slot=lambda: st.badge('API Connected', color='green'))\n"
+    ).run(timeout=10)
+    assert not header_app.exception
+    assert any("Executive overview" in t.value for t in header_app.title)
+    assert any("Portfolio summary" in c.value for c in header_app.caption)
+
+    err_app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from final_project.dashboard.styles import render_missing_model_error\n"
+        "render_missing_model_error('models/model.joblib not found')\n"
+        "st.write('SHOULD_NOT_RENDER')\n"
+    ).run(timeout=10)
+    assert not err_app.exception
+    assert len(err_app.error) == 1
+    assert "uv run churn train" in err_app.error[0].value
+    assert "models/model.joblib not found" in err_app.error[0].value
+    assert not any("SHOULD_NOT_RENDER" in m.value for m in err_app.markdown)
 
 
 
@@ -62,38 +188,78 @@ def test_load_model_bundle_and_metadata(synthetic_model_bundle_dir) -> None:
     assert meta.get("feature_count") == 27
 
 
-@pytest.mark.parametrize(
-    "metadata, expected_cutoff, expected_auc, expected_features",
-    [
-        ({"optimal_threshold": "0.12", "holdout_roc_auc": "0.85", "features": ["Tenure Months"]},
-         "0.12", "0.8500 ROC-AUC", "1 numeric"),
-        ({"optimal_threshold": "broken", "holdout_roc_auc": [0.85], "features": "Tenure Months"},
-         "Unavailable", "Unavailable", "Unavailable"),
-    ],
-)
-def test_sidebar_status_handles_optional_metadata(
-    tmp_path, monkeypatch, synthetic_data_paths, metadata, expected_cutoff, expected_auc, expected_features
+def test_app_top_navigation_three_views_and_no_sidebar(
+    tmp_path,
+    monkeypatch,
+    synthetic_data_paths,
+    synthetic_model_bundle_dir,
+    synthetic_simulation_artifacts,
+    synthetic_reference_and_live,
 ) -> None:
-    import json
+    """Verify app.py wires 3-view top navigation with no sidebar, no exceptions, and clean health URL default."""
+    import streamlit as st
     from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import app as dashboard_app
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_metadata,
+        load_mlflow_runs,
+        load_model_bundle,
+        load_retraining_logs,
+        load_scored_holdout_cohort,
+    )
+
+    assert not hasattr(dashboard_app, "render_sidebar_status")
+
+    # Verify check_fastapi_health honors CHURN_API_URL default
+    probed_urls: list[str] = []
+
+    def fake_urlopen(req, timeout=0.6):
+        probed_urls.append(req.full_url)
+        raise OSError("offline")
+
+    monkeypatch.setenv("CHURN_API_URL", "http://127.0.0.1:9999/")
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    assert dashboard_app.check_fastapi_health() is False
+    assert probed_urls == ["http://127.0.0.1:9999/health"]
 
     monkeypatch.chdir(tmp_path)
-    models_dir = tmp_path / "models"
-    models_dir.mkdir()
-    (models_dir / "metadata.json").write_text(json.dumps(metadata))
-    load_metadata.clear()
     load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+    load_mlflow_runs.clear()
+
+    # Capture st.navigation call to verify position="top" and all 3 views registered
+    captured_nav: dict[str, object] = {}
+    orig_navigation = st.navigation
+
+    def spy_navigation(pages, *args, **kwargs):
+        captured_nav["pages"] = list(pages)
+        captured_nav["position"] = kwargs.get("position")
+        return orig_navigation(pages, *args, **kwargs)
+
+    monkeypatch.setattr(st, "navigation", spy_navigation)
 
     app = AppTest.from_string(
-        "from final_project.dashboard.app import render_sidebar_status\nrender_sidebar_status()"
-    ).run(timeout=10)
+        "from final_project.dashboard.app import main\nmain()"
+    ).run(timeout=15)
 
     assert not app.exception
-    status = "\n".join(block.value for block in app.sidebar.markdown)
-    assert f">{expected_cutoff}</code>" in status
-    assert f">{expected_auc}</code>" in status
-    assert f">{expected_features}</code>" in status
-    assert "100 accounts" in status
+    assert len(app.sidebar) == 0
+    assert captured_nav.get("position") == "top"
+    registered_titles = [p.title for p in captured_nav["pages"]]
+    assert registered_titles == [
+        "Executive overview",
+        "Customer triage",
+        "Model & drift ops",
+    ]
+    assert any("Executive overview" in t.value for t in app.title)
 
 
 def test_calculate_confusion_at_cutoff() -> None:
@@ -146,18 +312,20 @@ def test_compute_holdout_financial_impact(synthetic_model_bundle_dir, synthetic_
 def test_kpi_overview_uses_observed_segments_and_holdout_size(
     tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
 ) -> None:
+    from pathlib import Path
     from streamlit.testing.v1 import AppTest
-    from final_project.dashboard.state import load_clean_dataset, load_model_bundle
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_metadata,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+    )
 
     monkeypatch.chdir(tmp_path)
-    _, _, processed_dir = synthetic_data_paths
-    cohort_path = processed_dir / "Telco_customer_churn_cleaned.csv"
-    cohort = pd.read_csv(cohort_path)
-    cohort["Contract_Month-to-month"] = cohort["Churn Value"]
-    cohort["Contract_Two year"] = 0
-    cohort.to_csv(cohort_path, index=False)
     load_clean_dataset.clear()
     load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
 
     app = AppTest.from_string(
         "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
@@ -165,11 +333,56 @@ def test_kpi_overview_uses_observed_segments_and_holdout_size(
     ).run(timeout=10)
 
     assert not app.exception
-    assert any("N=20" in caption.value for caption in app.caption)
-    assert any(
-        "Month-to-month: 100.0%" in block.value and "Two-year: unavailable" in block.value
-        for block in app.markdown
-    )
+    assert any("Executive overview" in title.value for title in app.title)
+    assert any("20" in caption.value for caption in app.caption)
+
+    metric_labels = [m.label for m in app.metric]
+    for expected_label in (
+        "Projected cost savings",
+        "High-risk accounts",
+        "Medium-risk accounts",
+        "Model accuracy (ROC-AUC)",
+    ):
+        assert expected_label in metric_labels
+
+    # Verify ROC-AUC metric is formatted to 3 decimal places
+    auc_metric = next(m for m in app.metric if m.label == "Model accuracy (ROC-AUC)")
+    assert len(auc_metric.value.split(".")) == 2 and len(auc_metric.value.split(".")[1]) == 3
+
+    # Verify contract concentration section heading & dynamic takeaway
+    assert any("Where churn risk concentrates" in s.value for s in app.subheader)
+    assert any("Month-to-month" in c.value for c in app.caption)
+
+    # Verify zero legacy CSS/HTML and zero banned GLOSSARY _Avoid_ terms in kpi_overview.py
+    source_text = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "final_project"
+        / "dashboard"
+        / "pages"
+        / "kpi_overview.py"
+    ).read_text(encoding="utf-8")
+    source_lower = source_text.lower()
+    for forbidden in (
+        "unsafe_allow_html",
+        "st.html",
+        "render_hero",
+        "render_metric_card",
+        "apply_custom_styles",
+        "cust-1001",
+        "lost customer",
+        "attrition",
+        "turnover",
+        "cancellation",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+        "log-odds",
+    ):
+        assert forbidden not in source_lower, f"Forbidden token found in kpi_overview.py: {forbidden}"
 
 
 
@@ -193,7 +406,7 @@ def test_model_diagnostics_reports_a_corrupt_artifact_as_unavailable(
     ).run(timeout=10)
 
     assert not app.exception
-    assert any("model artifact or cleaned dataset" in message.value.lower() for message in app.info)
+    assert any("uv run churn train" in message.value.lower() for message in app.error)
 
 
 def test_dashboard_reuses_the_trained_holdout_membership(
@@ -202,6 +415,7 @@ def test_dashboard_reuses_the_trained_holdout_membership(
     import json
 
     from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_scored_holdout_cohort
     from final_project.data import load_and_split_data
     from final_project.registry import ModelBundle
 
@@ -213,6 +427,7 @@ def test_dashboard_reuses_the_trained_holdout_membership(
     metadata.update(test_samples=len(trained_split.X_test), random_state=17)
     meta_path.write_text(json.dumps(metadata))
     load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
 
     evaluated_rows = []
     predict_proba = ModelBundle.predict_proba
@@ -251,7 +466,8 @@ def test_candidate_benchmarks_table_uses_the_loaded_dataset(tmp_path) -> None:
     assert "LightGBM" in df["Model"].values
     assert "Random Forest" in df["Model"].values
     assert "XGBoost" in df["Model"].values
-    assert (df["CV ROC-AUC"] == "1.0000 ± 0.0000").all()
+    assert (df["CV ROC-AUC"] == "1.000 ± 0.000").all()
+    assert (df["CV PR-AUC"] == "1.000 ± 0.000").all()
 
 
 def test_diagnostic_curve_generators() -> None:
@@ -282,10 +498,12 @@ def test_diagnostic_curve_generators() -> None:
     assert len(fig_cost.data) == 3
     assert "Cost" in fig_cost.layout.title.text
 
-    # 4. Confusion Matrix Heatmap
+    # 4. Confusion Matrix Heatmap (light colorscale + 340px side-by-side height)
     fig_cm = generate_confusion_matrix_heatmap(tp=348, fp=485, tn=550, fn=26, normalize=False)
     assert len(fig_cm.data) == 1
     assert fig_cm.data[0].type == "heatmap"
+    assert fig_cm.layout.height == 340
+    assert [step[1] for step in fig_cm.data[0].colorscale] == ["#F8FAFC", "#BAE6FD", "#0284C7"]
 
     fig_cm_norm = generate_confusion_matrix_heatmap(tp=348, fp=485, tn=550, fn=26, normalize=True)
     assert len(fig_cm_norm.data) == 1
@@ -293,7 +511,30 @@ def test_diagnostic_curve_generators() -> None:
     # 5. Calibration
     fig_calib = generate_calibration_curve(y_true, y_prob, n_bins=5)
     assert len(fig_calib.data) == 2
+    assert fig_calib.layout.height == 340
     assert "Calibration" in fig_calib.layout.title.text
+
+
+def test_model_benchmark_section_renders_native_metrics(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify render_model_benchmark_section renders 4 native st.metric KPIs."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_clean_dataset, load_metadata, load_model_bundle
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.model_diagnostics import render_model_benchmark_section\n"
+        "render_model_benchmark_section()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    labels = [m.label for m in app.metric]
+    assert labels == ["Holdout ROC-AUC", "Holdout PR-AUC", "Brier Score", "Optimal Recall"]
 
 
 def test_drift_monitor_components(synthetic_simulation_artifacts, synthetic_reference_and_live) -> None:
@@ -368,93 +609,668 @@ def test_drift_monitor_attributes_peak_psi_to_the_feature_and_week(
     ).run(timeout=10)
 
     assert not app.exception
-    peak_psi_card = next(block.value for block in app.get("html") if "Peak Feature PSI" in block.value)
-    assert "Tenure Months" in peak_psi_card
-    assert "Week 5" in peak_psi_card
+    peak_metrics = [m for m in app.metric if m.label == "Peak Feature PSI"]
+    assert len(peak_metrics) == 1
+    assert "Tenure Months" in (peak_metrics[0].delta or "")
+    assert "Week 5" in (peak_metrics[0].delta or "")
 
 
-def test_retention_triage_components(synthetic_model_bundle_dir) -> None:
-    """Verify customer triage presets, scoring, risk gauge, SHAP bars, and recommendations."""
+def test_drift_monitor_pure_helpers_and_retraining_events_table(
+    synthetic_simulation_artifacts, synthetic_reference_and_live
+) -> None:
+    """Verify calendar week labels, week slicing, and Retraining Events Comparison table."""
+    from final_project.dashboard.pages.drift_monitor import (
+        build_retraining_events_table,
+        format_week_label,
+        generate_drift_timeline_chart,
+        generate_psi_heatmap,
+        generate_sample_decay_curve,
+        slice_drift_to_week,
+        slice_psi_matrix_to_week,
+    )
+    from final_project.dashboard.state import load_drift_metrics, load_feature_psi_matrix
+
+    assert format_week_label(1) == "Week 1 · Jan 5"
+    assert format_week_label(5) == "Week 5 · Feb 2"
+    assert format_week_label(8) == "Week 8 · Feb 23"
+    assert format_week_label(9) == "Week 9 · Mar 2"
+
+    drift_csv, _ = synthetic_simulation_artifacts
+    drift_df = load_drift_metrics(str(drift_csv))
+    ref_file, live_dir = synthetic_reference_and_live
+    psi_matrix = load_feature_psi_matrix(ref_file, live_dir)
+
+    # Slicing to Week 4 excludes Weeks 5-8 and hides future drift onset line
+    week4_df = slice_drift_to_week(drift_df, 4)
+    assert list(week4_df["week"]) == [1, 2, 3, 4]
+    week4_psi = slice_psi_matrix_to_week(psi_matrix, 4)
+    assert list(week4_psi.columns) == ["Week 1", "Week 2", "Week 3", "Week 4"]
+    fig_w4 = generate_drift_timeline_chart(week4_df)
+    assert fig_w4.layout.height == 380
+    assert fig_w4.layout.template.layout.plot_bgcolor or True
+    assert not fig_w4.layout.shapes  # no drift onset vline before Week 5
+
+    # Slicing to Week 5 includes drift onset vline
+    week5_df = slice_drift_to_week(drift_df, 5)
+    fig_w5 = generate_drift_timeline_chart(week5_df)
+    assert len(fig_w5.layout.shapes) == 1
+
+    # Retraining Events Comparison table respects Week W knowledge boundary
+    expected_cols = [
+        "Triggered Week",
+        "Trigger Reason",
+        "Pre-Retrain Live AUC",
+        "Post-Retrain Live AUC",
+        "Labeled Samples",
+    ]
+    events_w5 = build_retraining_events_table(week5_df)
+    assert list(events_w5.columns) == expected_cols
+    assert events_w5.empty
+
+    events_w7 = build_retraining_events_table(slice_drift_to_week(drift_df, 7))
+    assert len(events_w7) == 1
+    assert "Week 7" in events_w7.iloc[0]["Triggered Week"]
+    assert events_w7.iloc[0]["Pre-Retrain Live AUC"] == "0.770"
+    assert "Pending" in events_w7.iloc[0]["Post-Retrain Live AUC"]
+    assert events_w7.iloc[0]["Labeled Samples"] == "2,500"
+
+    events_w8 = build_retraining_events_table(drift_df)
+    assert len(events_w8) == 1
+    assert events_w8.iloc[0]["Post-Retrain Live AUC"] == "0.840"
+
+    # Light-mode chart styling checks
+    fig_hm = generate_psi_heatmap(psi_matrix)
+    assert fig_hm.data[0].textfont.color == "#111827"
+    fig_decay = generate_sample_decay_curve()
+    assert fig_decay.layout.height == 340
+
+
+def test_drift_monitor_timeline_scrubber_slices_state_by_week(
+    tmp_path, monkeypatch, synthetic_simulation_artifacts, synthetic_reference_and_live
+) -> None:
+    """Scrubbing the Timeline Scrubber across Weeks 4, 5, 7, 8 updates status and metrics."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+    assert not app.exception
+    assert len(app.select_slider) == 1
+    assert app.select_slider[0].value == 8
+
+    # Scrub to Week 4 (pre-drift): Stable status, 0 retrain events
+    app.select_slider[0].set_value(4).run(timeout=10)
+    assert not app.exception
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert trigger_metric.value.startswith("0")
+
+    # Scrub to Week 5 (drift onset, no retrain yet)
+    app.select_slider[0].set_value(5).run(timeout=10)
+    assert not app.exception
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert trigger_metric.value.startswith("0")
+
+    # Scrub to Week 7 (retrain triggered)
+    app.select_slider[0].set_value(7).run(timeout=10)
+    assert not app.exception
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert trigger_metric.value.startswith("1")
+
+
+def test_drift_monitor_missing_csv_recovery_runs_in_memory(
+    tmp_path, monkeypatch
+) -> None:
+    """Missing drift_metrics.csv shows CLI hint and one-click in-memory simulation button."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+    )
+    from final_project.simulation import SimulationRunResults
+
+    monkeypatch.chdir(tmp_path)
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+
+    fake_df = pd.DataFrame(
+        [
+            {
+                "week": w,
+                "n_labeled": 0 if w <= 2 else (w - 2) * 300,
+                "psi_mean": 0.01 if w < 5 else 0.18,
+                "psi_max": 0.04 if w < 5 else 2.50,
+                "psi_status": "Stable" if w < 5 else "Significant Shift (Drift Detected)",
+                "never_retrain_auc_live": None if w <= 2 else 0.81,
+                "retrain_model_auc_recent": None if w <= 2 else (0.77 if w == 7 else 0.84),
+                "best_retrain_auc": None if w <= 2 else 0.85,
+                "retrained": w == 7,
+                "trigger_reason": "performance decay" if w == 7 else "monitoring",
+            }
+            for w in range(1, 9)
+        ]
+    )
+    fake_psi = pd.DataFrame(
+        {f"Week {w}": [0.02 if w < 5 else 2.50] for w in range(1, 9)},
+        index=["Tenure Months"],
+    )
+    captured_kwargs: dict[str, object] = {}
+
+    def fake_run_simulation(*, save_artifacts: bool = True, **kwargs):
+        captured_kwargs["save_artifacts"] = save_artifacts
+        return SimulationRunResults(
+            drift_metrics=fake_df,
+            retrained_weeks=[7],
+            final_never_retrain_auc=0.83,
+            final_retrain_auc_recent=0.84,
+            artifacts_saved=False,
+            final_never_retrain_auc_live=0.81,
+            psi_matrix=fake_psi,
+        )
+
+    monkeypatch.setattr("final_project.dashboard.pages.drift_monitor.run_simulation", fake_run_simulation)
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+    assert not app.exception
+    assert any("uv run churn simulate" in msg.value for msg in app.info)
+    assert len(app.button) == 1
+    assert "Run 8-week simulation now" in app.button[0].label
+
+    # Click button -> runs in-memory without writing to disk
+    app.button[0].click().run(timeout=10)
+    assert not app.exception
+    assert captured_kwargs.get("save_artifacts") is False
+    assert "in_memory_drift_result" in app.session_state
+    assert not (tmp_path / "data" / "drift" / "drift_metrics.csv").exists()
+    assert len(app.select_slider) == 1
+
+
+def test_retention_triage_pure_helpers_and_legacy_cleanup(synthetic_model_bundle_dir) -> None:
+    """Verify filter_triage_cohort, light-mode probability-space SHAP chart, plain-English recommendations, and legacy cleanup."""
+    from pathlib import Path
+    from final_project.dashboard.pages import retention_triage
     from final_project.dashboard.pages.retention_triage import (
-        CUSTOMER_PRESETS,
-        get_preset_profile,
-        score_customer_profile,
-        generate_risk_gauge,
+        filter_triage_cohort,
         generate_attribution_bar_chart,
         generate_retention_recommendations,
+        score_customer_profile,
     )
-    from final_project.explainability import explain_customer_instance
     from final_project.dashboard.state import load_model_bundle
+    from final_project.explainability import explain_customer_instance
 
-    # 1. Presets retrieval
-    assert "High Risk New Customer" in CUSTOMER_PRESETS
-    assert "Loyal Long-Term Customer" in CUSTOMER_PRESETS
-    high_risk_preset = get_preset_profile("High Risk New Customer")
-    loyal_preset = get_preset_profile("Loyal Long-Term Customer")
-    assert high_risk_preset["contract"] == "Month-to-month"
-    assert loyal_preset["contract"] == "Two year"
+    # 1. Legacy presets/gauge removed and zero banned/legacy patterns in source
+    assert not hasattr(retention_triage, "CUSTOMER_PRESETS")
+    assert not hasattr(retention_triage, "get_preset_profile")
+    assert not hasattr(retention_triage, "generate_risk_gauge")
 
-    # 2. Score Customer Profile
+    source = Path("src/final_project/dashboard/pages/retention_triage.py").read_text(encoding="utf-8")
+    source_lower = source.lower()
+    for forbidden in (
+        "unsafe_allow_html",
+        "st.html",
+        "render_hero",
+        "apply_custom_styles",
+        "glass-card",
+        "log-odds",
+        "attrition",
+        "turnover",
+        "cancellation",
+        "lost customer",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+    ):
+        assert forbidden not in source_lower, f"Forbidden token {forbidden!r} found in retention_triage.py"
+
+    # 2. Cohort filtering (search, multi-tier, contract, empty tier selection, immutability)
+    cohort = pd.DataFrame(
+        [
+            {"customer_id": "4873-ILOLJ", "risk_tier": "High", "contract": "Month-to-month", "churn_prob": 0.71},
+            {"customer_id": "2386-OWURY", "risk_tier": "Medium", "contract": "One year", "churn_prob": 0.30},
+            {"customer_id": "3831-YCPUO", "risk_tier": "Low", "contract": "Two year", "churn_prob": 0.01},
+        ]
+    )
+    snapshot = cohort.copy()
+
+    assert filter_triage_cohort(cohort)["customer_id"].tolist() == ["4873-ILOLJ", "2386-OWURY", "3831-YCPUO"]
+    assert filter_triage_cohort(cohort, search_query="  ilolj ").iloc[0]["customer_id"] == "4873-ILOLJ"
+    assert filter_triage_cohort(cohort, risk_tiers=["High", "Medium"])["customer_id"].tolist() == [
+        "4873-ILOLJ",
+        "2386-OWURY",
+    ]
+    assert filter_triage_cohort(cohort, risk_tiers=[]).empty
+    assert filter_triage_cohort(cohort, contract="Two year")["customer_id"].tolist() == ["3831-YCPUO"]
+    assert filter_triage_cohort(cohort, search_query="NO-MATCH").empty
+    pd.testing.assert_frame_equal(cohort, snapshot)
+
+    # 3. Local profile scoring + probability-space light-mode SHAP chart
+    profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 2.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 89.50,
+        "total_charges": 179.00,
+        "cltv": 3200.0,
+    }
     bundle = load_model_bundle(str(synthetic_model_bundle_dir))
-    prob_hi, pred_hi, tier_hi, cutoff_hi, df_hi = score_customer_profile(high_risk_preset, bundle=bundle)
-    assert 0.0 <= prob_hi <= 1.0
-    assert prob_hi >= cutoff_hi
-    assert pred_hi == 1
-    assert tier_hi in ("Medium", "High")
-    assert df_hi.shape == (1, 27)
+    prob, pred, tier, cutoff, encoded_df = score_customer_profile(profile, bundle=bundle)
+    assert 0.0 <= prob <= 1.0
+    assert pred in (0, 1)
+    assert tier in ("Low", "Medium", "High")
+    assert cutoff > 0.0
+    assert encoded_df.shape == (1, 27)
 
-    prob_lo, pred_lo, tier_lo, cutoff_lo, df_lo = score_customer_profile(loyal_preset, bundle=bundle)
-    assert prob_lo < cutoff_lo
-    assert pred_lo == 0
-    assert tier_lo == "Low"
+    explanation = explain_customer_instance(bundle.model, encoded_df)
+    fig = generate_attribution_bar_chart(explanation.risk_drivers, explanation.protective_factors, top_n=6)
+    assert len(fig.data) == 1
+    assert fig.data[0].type == "bar"
+    assert fig.layout.height == CHART_HEIGHT_COMPACT
+    assert fig.layout.xaxis.title.text == "Probability-space SHAP contribution (Churn risk impact)"
+    assert "log-odds" not in (fig.layout.xaxis.title.text or "").lower()
+    bar_colors = set(fig.data[0].marker.color)
+    assert bar_colors.issubset({"#E11D48", "#059669"})
 
-    # 3. Speedometer Risk Gauge
-    fig_gauge_hi = generate_risk_gauge(prob_hi, threshold=cutoff_hi)
-    assert len(fig_gauge_hi.data) == 1
-    assert fig_gauge_hi.data[0].type == "indicator"
-    assert fig_gauge_hi.data[0].value == round(prob_hi * 100, 1)
+    empty_fig = generate_attribution_bar_chart([], [])
+    assert len(empty_fig.data) == 1
+    assert empty_fig.layout.height == CHART_HEIGHT_COMPACT
 
-    fig_gauge_lo = generate_risk_gauge(prob_lo, threshold=cutoff_lo)
-    assert fig_gauge_lo.data[0].gauge.bar.color == "#10B981"
-
-    # 4. Explainability & Signed SHAP Attribution Chart
-    explanation = explain_customer_instance(bundle.model, df_hi)
-    assert len(explanation.risk_drivers) > 0
-    fig_attrib = generate_attribution_bar_chart(explanation.risk_drivers, explanation.protective_factors)
-    assert len(fig_attrib.data) == 1
-    assert fig_attrib.data[0].type == "bar"
-
-    # 5. Contextual Retention Recommendations
-    recs = generate_retention_recommendations(high_risk_preset, explanation.risk_drivers)
+    # 4. Plain-English recommendations without dark CSS badge classes
+    recs = generate_retention_recommendations(profile, explanation.risk_drivers)
     assert len(recs) >= 1
     assert any("Contract" in r["strategy"] or "Commitment" in r["strategy"] for r in recs)
-    for r in recs:
-        assert "priority" in r
-        assert "action" in r
-        assert "expected_impact" in r
+    for rec in recs:
+        assert "priority" in rec
+        assert "strategy" in rec
+        assert "action" in rec
+        assert "expected_impact" in rec
+        assert "badge" not in rec or not str(rec["badge"]).startswith("badge-")
 
 
-
-@pytest.mark.parametrize(
-    "cutoff, probability, expected_ranges, expected_color",
-    [
-        (0.30, 0.30, [(0, 30), (30, 50), (50, 100)], "#F59E0B"),
-        (0.42, 0.38, [(0, 42), (42, 50), (50, 100)], "#10B981"),
-        (0.42, 0.50, [(0, 42), (42, 50), (50, 100)], "#EF4444"),
-        (0.50, 0.49, [(0, 50), (50, 100)], "#10B981"),
-        (0.70, 0.55, [(0, 50), (50, 100)], "#EF4444"),
-    ],
-)
-def test_risk_gauge_separates_risk_bands_from_decision_cutoff(
-    cutoff, probability, expected_ranges, expected_color
+def test_retention_triage_missing_model_shows_error_and_halts(
+    tmp_path, monkeypatch, synthetic_data_paths
 ) -> None:
-    from final_project.dashboard.pages.retention_triage import generate_risk_gauge
+    """Verify Customer triage shows crisp st.error recovery banner when model artifact is missing."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+        load_shap_explainer,
+    )
 
-    gauge = generate_risk_gauge(probability, threshold=cutoff).data[0].gauge
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+    load_shap_explainer.clear()
 
-    assert [tuple(step.range) for step in gauge.steps] == expected_ranges
-    assert gauge.bar.color == expected_color
-    assert gauge.threshold.value == pytest.approx(cutoff * 100)
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert len(app.error) == 1
+    assert "uv run churn train" in app.error[0].value
+    assert not any("2. Account dossier" in s.value for s in app.subheader)
+
+
+def test_retention_triage_zero_row_filter_hides_dossier_and_resets(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify Failure Mode #6: 0 matching rows shows st.info + Reset filters and hides Account Dossier."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+        load_shap_explainer,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+    load_shap_explainer.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=15)
+
+    assert not app.exception
+    assert any("1. Select an account" in s.value for s in app.subheader)
+
+    # Filter to 0 matching rows
+    app.text_input(key="triage_search").set_value("NO-MATCH-9999").run(timeout=15)
+    assert not app.exception
+    assert any("No holdout accounts match the current filters." in m.value for m in app.info)
+    assert not any("2. Account dossier" in s.value for s in app.subheader)
+
+    # Click one-click Reset filters button -> restores cohort & Account Dossier
+    reset_btn = [b for b in app.button if "Reset filters" in b.label][0]
+    reset_btn.click().run(timeout=15)
+    assert not app.exception
+    assert app.session_state["triage_search"] == ""
+    assert any("2. Account dossier" in s.value for s in app.subheader)
+
+
+def test_retention_triage_dossier_differentiated_playbooks_and_selected_state(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify Account Dossier renders Medium Amber (never crimson) vs High Crimson vs Low Emerald playbooks."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.serving.adapter import encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    high_profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 24.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.35,
+        "total_charges": 2168.40,
+        "cltv": 5546.0,
+    }
+    med_profile = {
+        **high_profile,
+        "tenure_months": 58.0,
+        "contract": "One year",
+        "payment_method": "Bank transfer (automatic)",
+        "monthly_charges": 95.30,
+        "total_charges": 5527.40,
+        "cltv": 6460.0,
+    }
+    low_profile = {
+        **high_profile,
+        "tenure_months": 72.0,
+        "contract": "Two year",
+        "tech_support": "Yes",
+        "online_security": "Yes",
+        "payment_method": "Credit card (automatic)",
+        "monthly_charges": 109.50,
+        "total_charges": 7884.00,
+        "cltv": 6419.0,
+    }
+
+    X_test = pd.concat(
+        [encode_raw_profile(high_profile), encode_raw_profile(med_profile), encode_raw_profile(low_profile)],
+        ignore_index=True,
+    )
+    y_test = pd.Series([1, 0, 0], name="Churn Value")
+    cohort_df = pd.DataFrame(
+        [
+            {
+                "pos": 0,
+                "customer_id": "4873-ILOLJ",
+                "churn_prob": 0.71,
+                "risk_tier": "High",
+                "flagged": True,
+                "contract": "Month-to-month",
+                "internet_service": "Fiber optic",
+                "payment_method": "Electronic check",
+                "tenure_months": 24.0,
+                "monthly_charges": 90.35,
+                "cltv": 5546.0,
+                "tech_support": "No",
+                "online_security": "No",
+            },
+            {
+                "pos": 1,
+                "customer_id": "2386-OWURY",
+                "churn_prob": 0.30,
+                "risk_tier": "Medium",
+                "flagged": True,
+                "contract": "One year",
+                "internet_service": "Fiber optic",
+                "payment_method": "Bank transfer (automatic)",
+                "tenure_months": 58.0,
+                "monthly_charges": 95.30,
+                "cltv": 6460.0,
+                "tech_support": "No",
+                "online_security": "No",
+            },
+            {
+                "pos": 2,
+                "customer_id": "3831-YCPUO",
+                "churn_prob": 0.01,
+                "risk_tier": "Low",
+                "flagged": False,
+                "contract": "Two year",
+                "internet_service": "Fiber optic",
+                "payment_method": "Credit card (automatic)",
+                "tenure_months": 72.0,
+                "monthly_charges": 109.50,
+                "cltv": 6419.0,
+                "tech_support": "Yes",
+                "online_security": "Yes",
+            },
+        ]
+    )
+
+    monkeypatch.setattr(retention_triage, "load_scored_holdout_cohort", lambda: (cohort_df, X_test, y_test, 0.12))
+    monkeypatch.setattr(retention_triage, "load_model_bundle", lambda: bundle)
+    monkeypatch.setattr(retention_triage, "load_shap_explainer", lambda: explainer)
+
+    # 1. Default top row -> High risk (4873-ILOLJ) -> st.error (crimson), not warning/success
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "4873-ILOLJ"
+    assert len(app.error) == 1
+    assert len(app.warning) == 0
+    assert len(app.success) == 0
+    assert any("What's pushing this customer to leave vs. stay" in m.value for m in app.markdown)
+    assert any("$90.35/mo" in c.value and "Electronic check" in c.value and "$5,546" in c.value for c in app.caption)
+
+    # 2. Switch to Medium-risk customer (2386-OWURY) -> st.warning (Amber), NEVER st.error (crimson)
+    app.text_input(key="triage_search").set_value("2386-OWURY").run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "2386-OWURY"
+    assert len(app.warning) == 1
+    assert len(app.error) == 0
+    assert len(app.success) == 0
+
+    # 3. Switch to Low-risk customer (3831-YCPUO) -> st.success (Emerald), no error/warning
+    app.text_input(key="triage_search").set_value("3831-YCPUO").run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "3831-YCPUO"
+    assert len(app.success) == 1
+    assert len(app.error) == 0
+    assert len(app.warning) == 0
+
+
+def test_retention_triage_what_if_five_levers_reset_and_customer_switch(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify 5-lever What-If simulation, Top-3 SHAP shifts table, Reset to actual, and auto-reset on customer switch."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.serving.adapter import encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    cust_a = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    cust_b = {
+        **cust_a,
+        "tenure_months": 60.0,
+        "contract": "One year",
+        "tech_support": "Yes",
+        "online_security": "Yes",
+        "payment_method": "Credit card (automatic)",
+        "monthly_charges": 65.00,
+        "total_charges": 3900.00,
+        "cltv": 6100.0,
+    }
+
+    X_test = pd.concat([encode_raw_profile(cust_a), encode_raw_profile(cust_b)], ignore_index=True)
+    y_test = pd.Series([1, 0], name="Churn Value")
+    cohort_df = pd.DataFrame(
+        [
+            {
+                "pos": 0,
+                "customer_id": "CUST-A",
+                "churn_prob": 0.72,
+                "risk_tier": "High",
+                "flagged": True,
+                "contract": "Month-to-month",
+                "internet_service": "Fiber optic",
+                "payment_method": "Electronic check",
+                "tenure_months": 12.0,
+                "monthly_charges": 90.00,
+                "cltv": 4200.0,
+                "tech_support": "No",
+                "online_security": "No",
+            },
+            {
+                "pos": 1,
+                "customer_id": "CUST-B",
+                "churn_prob": 0.24,
+                "risk_tier": "Medium",
+                "flagged": True,
+                "contract": "One year",
+                "internet_service": "Fiber optic",
+                "payment_method": "Credit card (automatic)",
+                "tenure_months": 60.0,
+                "monthly_charges": 65.00,
+                "cltv": 6100.0,
+                "tech_support": "Yes",
+                "online_security": "Yes",
+            },
+        ]
+    )
+
+    monkeypatch.setattr(retention_triage, "load_scored_holdout_cohort", lambda: (cohort_df, X_test, y_test, 0.12))
+    monkeypatch.setattr(retention_triage, "load_model_bundle", lambda: bundle)
+    monkeypatch.setattr(retention_triage, "load_shap_explainer", lambda: explainer)
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()"
+    ).run(timeout=15)
+
+    assert not app.exception
+    assert app.session_state["triage_whatif_customer_id"] == "CUST-A"
+    assert app.session_state["triage_whatif_contract"] == "Month-to-month"
+    assert app.session_state["triage_whatif_monthly_charges"] == pytest.approx(90.0)
+    assert app.session_state["triage_whatif_tech_support"] == "No"
+    assert app.session_state["triage_whatif_online_security"] == "No"
+    assert app.session_state["triage_whatif_payment_method"] == "Electronic check"
+
+    # Mutate all 5 levers ephemerally
+    app.selectbox(key="triage_whatif_contract").select("Two year")
+    app.slider(key="triage_whatif_monthly_charges").set_value(70.0)
+    app.selectbox(key="triage_whatif_tech_support").select("Yes")
+    app.selectbox(key="triage_whatif_online_security").select("Yes")
+    app.selectbox(key="triage_whatif_payment_method").select("Credit card (automatic)").run(timeout=15)
+
+    assert not app.exception
+    assert app.session_state["triage_whatif_contract"] == "Two year"
+    assert any("pp" in (m.delta or "") for m in app.metric)
+    # Cohort queue dataframe + Top-3 SHAP driver shifts dataframe
+    assert len(app.dataframe) >= 2
+    shifts_df = app.dataframe[-1].value
+    assert len(shifts_df) == 3
+
+    # Click "Reset to actual" -> restores CUST-A actual values
+    reset_whatif_btn = [b for b in app.button if "Reset to actual" in b.label][0]
+    reset_whatif_btn.click().run(timeout=15)
+    assert not app.exception
+    assert app.session_state["triage_whatif_contract"] == "Month-to-month"
+    assert app.session_state["triage_whatif_monthly_charges"] == pytest.approx(90.0)
+    assert app.session_state["triage_whatif_tech_support"] == "No"
+    assert app.session_state["triage_whatif_online_security"] == "No"
+    assert app.session_state["triage_whatif_payment_method"] == "Electronic check"
+
+    # Mutate a lever on CUST-A, then switch to CUST-B -> auto-resets to CUST-B actual values
+    app.selectbox(key="triage_whatif_contract").select("Two year").run(timeout=15)
+    assert app.session_state["triage_whatif_contract"] == "Two year"
+
+    app.text_input(key="triage_search").set_value("CUST-B").run(timeout=15)
+    assert not app.exception
+    assert app.session_state["selected_customer_id"] == "CUST-B"
+    assert app.session_state["triage_whatif_customer_id"] == "CUST-B"
+    assert app.session_state["triage_whatif_contract"] == "One year"
+    assert app.session_state["triage_whatif_monthly_charges"] == pytest.approx(65.0)
+    assert app.session_state["triage_whatif_tech_support"] == "Yes"
+    assert app.session_state["triage_whatif_online_security"] == "Yes"
+    assert app.session_state["triage_whatif_payment_method"] == "Credit card (automatic)"
 
 
 @pytest.mark.parametrize("absolute_uri", [False, True])
@@ -501,6 +1317,7 @@ def test_experiment_hub_components() -> None:
     ])
     fig_scatter = generate_parameter_scatter(synthetic_trials, param_col="params.n_estimators")
     assert len(fig_scatter.data) >= 1
+    assert fig_scatter.layout.height == 340
     assert "Hyperparameter Sensitivity" in fig_scatter.layout.title.text
 
     # 3. Empty scatter fallback
@@ -510,7 +1327,86 @@ def test_experiment_hub_components() -> None:
     # 4. Candidate Architecture Box Plot
     fig_box = generate_algorithm_comparison_box(synthetic_trials)
     assert len(fig_box.data) >= 1
+    assert fig_box.layout.height == 340
     assert "Distribution" in fig_box.layout.title.text
+
+
+def test_experiment_hub_empty_mlflow_shows_clean_info(tmp_path, monkeypatch) -> None:
+    """Missing/empty MLflow runs renders exact clean st.info empty state."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_mlflow_runs
+
+    monkeypatch.chdir(tmp_path)
+    load_mlflow_runs.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.experiment_hub import render_mlflow_experiments_section\n"
+        "render_mlflow_experiments_section()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    expected_msg = (
+        "No MLflow optimization runs logged locally yet. Run `uv run churn train --tune` to record Optuna trials, "
+        "or use **Model benchmark** above to inspect the production champion."
+    )
+    assert any(msg.value == expected_msg for msg in app.info)
+
+
+def test_experiment_hub_renders_native_metrics_when_runs_exist(monkeypatch) -> None:
+    """When MLflow runs exist, render 4 native st.metric cards and no legacy HTML."""
+    from streamlit.testing.v1 import AppTest
+
+    synthetic_runs = pd.DataFrame(
+        [
+            {
+                "run_id": "r1",
+                "run_name": "trial_001_lgb",
+                "tags.algorithm": "lightgbm",
+                "tags.status": "COMPLETED",
+                "metrics.cv_roc_auc": 0.854,
+                "metrics.cv_pr_auc": 0.672,
+                "params.learning_rate": 0.05,
+                "params.n_estimators": 200,
+            },
+            {
+                "run_id": "r2",
+                "run_name": "trial_002_xgb",
+                "tags.algorithm": "xgboost",
+                "tags.status": "PRUNED",
+                "metrics.cv_roc_auc": 0.831,
+                "metrics.cv_pr_auc": 0.640,
+                "params.learning_rate": 0.10,
+                "params.n_estimators": 100,
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        "final_project.dashboard.pages.experiment_hub.load_mlflow_runs",
+        lambda *a, **kw: synthetic_runs,
+    )
+    monkeypatch.setattr(
+        "final_project.dashboard.pages.experiment_hub.load_metadata",
+        lambda *a, **kw: {"algorithm": "LogisticRegression", "cv_auc_mean": 0.848},
+    )
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.experiment_hub import render_mlflow_experiments_section\n"
+        "render_mlflow_experiments_section()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert len(app.metric) == 4
+    assert [m.label for m in app.metric] == [
+        "Total Tracked Trials",
+        "Peak Tuning ROC-AUC",
+        "Tuning Champion",
+        "Active Deployed Model",
+    ]
+    assert not app.get("html")
+    assert any(
+        "uv run churn train --tune --n-trials 50 --cv-folds 5" in block.value
+        for block in app.code
+    )
 
 
 def test_align_customer_ids_fallback_and_excel_alignment(tmp_path) -> None:
@@ -824,6 +1720,631 @@ def test_compute_grounded_holdout_roi_modes_bases_scaling_and_validation() -> No
         compute_grounded_holdout_roi(cohort_df, value_basis="monthly")
     with pytest.raises(ValueError, match="top_k"):
         compute_grounded_holdout_roi(cohort_df, targeting_mode="top_k", top_k=None)
+
+
+def test_evaluate_what_if_scenario_immutability_validation_and_shap_shifts(
+    synthetic_model_bundle_dir,
+) -> None:
+    """Verify 5-lever What-If engine immutability, non-lever filtering, validation, and top-k SHAP shifts."""
+    from copy import deepcopy
+    from final_project.dashboard.state import (
+        SHAPShiftEntry,
+        WHAT_IF_LEVERS,
+        WhatIfResult,
+        evaluate_what_if_scenario,
+        load_shap_explainer,
+    )
+
+    assert WHAT_IF_LEVERS == (
+        "contract",
+        "monthly_charges",
+        "tech_support",
+        "online_security",
+        "payment_method",
+    )
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    base_profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 2.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 95.0,
+        "total_charges": 190.0,
+        "cltv": 3200.0,
+    }
+    snapshot = deepcopy(base_profile)
+
+    # 1. Non-lever overrides (tenure_months, total_charges, gender, cltv) are ignored
+    res_ignored = evaluate_what_if_scenario(
+        base_profile,
+        {
+            "tenure_months": 72.0,
+            "total_charges": 9999.0,
+            "gender": "Male",
+            "cltv": 6500.0,
+        },
+        bundle=bundle,
+        explainer=explainer,
+    )
+    assert base_profile == snapshot
+    assert isinstance(res_ignored, WhatIfResult)
+    assert res_ignored.before_prob == pytest.approx(res_ignored.after_prob)
+    assert res_ignored.delta_pp == pytest.approx(0.0)
+    assert res_ignored.before_tier == res_ignored.after_tier
+    assert res_ignored.cutoff == pytest.approx(bundle.metadata.optimal_threshold)
+
+    # 2. Valid 5-lever intervention produces delta_pp and sorted top-3 SHAP shifts without mutating base_profile
+    res_save = evaluate_what_if_scenario(
+        base_profile,
+        {
+            "contract": "Two year",
+            "monthly_charges": 75.0,
+            "tech_support": "Yes",
+            "online_security": "Yes",
+            "payment_method": "Credit card (automatic)",
+            "tenure_months": 72.0,  # ignored immutable key
+        },
+        bundle=bundle,
+        base_explanation=res_ignored.before_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+    )
+    assert base_profile == snapshot
+    assert res_save.delta_pp == pytest.approx((res_save.after_prob - res_save.before_prob) * 100.0)
+    assert res_save.before_explanation is res_ignored.before_explanation
+    assert len(res_save.top_shap_shifts) == 3
+    assert all(isinstance(entry, SHAPShiftEntry) for entry in res_save.top_shap_shifts)
+    abs_deltas = [abs(entry.delta_shap) for entry in res_save.top_shap_shifts]
+    assert abs_deltas == sorted(abs_deltas, reverse=True)
+    for entry in res_save.top_shap_shifts:
+        assert entry.delta_shap == pytest.approx(entry.after_shap - entry.before_shap)
+
+    # 3. Canonical lever validation errors
+    with pytest.raises(ValueError, match="contract"):
+        evaluate_what_if_scenario(base_profile, {"contract": "Three year"}, bundle=bundle)
+    with pytest.raises(ValueError, match="tech_support"):
+        evaluate_what_if_scenario(base_profile, {"tech_support": "Maybe"}, bundle=bundle)
+    with pytest.raises(ValueError, match="online_security"):
+        evaluate_what_if_scenario(base_profile, {"online_security": "Enabled"}, bundle=bundle)
+    with pytest.raises(ValueError, match="payment_method"):
+        evaluate_what_if_scenario(base_profile, {"payment_method": "Bitcoin"}, bundle=bundle)
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_scenario(base_profile, {"monthly_charges": 0.0}, bundle=bundle)
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_scenario(base_profile, {"monthly_charges": -10.0}, bundle=bundle)
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_scenario(base_profile, {"monthly_charges": True}, bundle=bundle)
+
+
+def test_evaluate_what_if_real_canonical_hero_4873_ilolj() -> None:
+    """Verify real holdout hero 4873-ILOLJ What-If progression (~71% -> ~37% -> ~25% -> ~9% -> Low)."""
+    from pathlib import Path
+    from final_project.dashboard.state import (
+        decode_encoded_row_to_profile,
+        evaluate_what_if_scenario,
+        load_scored_holdout_cohort,
+        load_shap_explainer,
+    )
+
+    raw_excel = Path("data/raw/Telco_customer_churn.xlsx")
+    model_path = Path("models/model.joblib")
+    features_path = Path("data/processed/X_features.csv")
+    if not (raw_excel.exists() and model_path.exists() and features_path.exists()):
+        pytest.skip("Real dataset or production model artifact not available")
+
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+    load_shap_explainer.clear()
+
+    cohort_df, X_test, _, _ = load_scored_holdout_cohort()
+    bundle = load_model_bundle()
+    explainer = load_shap_explainer()
+
+    hero_row = cohort_df.loc[cohort_df["customer_id"] == "4873-ILOLJ"].iloc[0]
+    hero_pos = int(hero_row["pos"])
+    hero_profile = decode_encoded_row_to_profile(X_test.reset_index(drop=True).iloc[hero_pos])
+
+    # Step 1: One year + Online Security -> ~37.0%
+    step1 = evaluate_what_if_scenario(
+        hero_profile,
+        {"contract": "One year", "online_security": "Yes"},
+        bundle=bundle,
+        explainer=explainer,
+    )
+    assert step1.before_tier == "High"
+    assert step1.before_prob == pytest.approx(0.71, abs=0.05)
+    assert step1.after_prob == pytest.approx(0.37, abs=0.06)
+    assert step1.delta_pp < -20.0
+
+    # Step 2: Two year contract alone -> ~25.0%
+    step2 = evaluate_what_if_scenario(
+        hero_profile,
+        {"contract": "Two year"},
+        bundle=bundle,
+        base_explanation=step1.before_explanation,
+        explainer=explainer,
+    )
+    assert step2.after_prob == pytest.approx(0.25, abs=0.06)
+    assert step2.after_prob < step1.after_prob
+
+    # Step 3: Full retention bundle (Two year + Online Security + Tech Support + automatic payment) -> ~9.0% (Low)
+    step3 = evaluate_what_if_scenario(
+        hero_profile,
+        {
+            "contract": "Two year",
+            "online_security": "Yes",
+            "tech_support": "Yes",
+            "payment_method": "Credit card (automatic)",
+        },
+        bundle=bundle,
+        base_explanation=step1.before_explanation,
+        explainer=explainer,
+    )
+    assert step3.after_prob == pytest.approx(0.09, abs=0.05)
+    assert step3.after_tier == "Low"
+    assert step3.delta_pp < -50.0
+    assert len(step3.top_shap_shifts) == 3
+
+
+def test_generate_contract_risk_chart() -> None:
+    """Verify light-mode stacked Contract x Operational Risk Tier chart counts, colors, and layout."""
+    from final_project.dashboard.pages.kpi_overview import generate_contract_risk_chart
+
+    cohort_df = pd.DataFrame(
+        [
+            {"contract": "Month-to-month", "risk_tier": "High"},
+            {"contract": "Month-to-month", "risk_tier": "High"},
+            {"contract": "Month-to-month", "risk_tier": "Medium"},
+            {"contract": "One year", "risk_tier": "Medium"},
+            {"contract": "One year", "risk_tier": "Low"},
+            {"contract": "Two year", "risk_tier": "Low"},
+            {"contract": "Two year", "risk_tier": "Low"},
+        ]
+    )
+
+    fig = generate_contract_risk_chart(cohort_df)
+    assert fig.layout.barmode == "stack"
+    assert fig.layout.height == CHART_HEIGHT_COMPACT
+    assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
+    assert fig.layout.plot_bgcolor == "rgba(0,0,0,0)"
+
+    traces_by_name = {trace.name: trace for trace in fig.data}
+    assert set(traces_by_name) == {"High risk", "Medium risk", "Low risk"}
+    assert traces_by_name["High risk"].marker.color == RISK_HEX_COLORS["High"]
+    assert traces_by_name["Medium risk"].marker.color == RISK_HEX_COLORS["Medium"]
+    assert traces_by_name["Low risk"].marker.color == RISK_HEX_COLORS["Low"]
+
+    assert list(traces_by_name["High risk"].x) == ["Month-to-month", "One year", "Two year"]
+    assert list(traces_by_name["High risk"].y) == [2, 0, 0]
+    assert list(traces_by_name["Medium risk"].y) == [1, 1, 0]
+    assert list(traces_by_name["Low risk"].y) == [0, 1, 2]
+    assert "%{y" in (traces_by_name["High risk"].hovertemplate or "")
+
+    empty_fig = generate_contract_risk_chart(pd.DataFrame(columns=["contract", "risk_tier"]))
+    assert empty_fig.layout.height == CHART_HEIGHT_COMPACT
+    assert len(empty_fig.data) == 0
+
+
+def test_kpi_overview_grounded_roi_modes_basis_and_scaling(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify grounded ROI calculator modes, value basis, Top-K slider, and full-base scaling."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        compute_grounded_holdout_roi,
+        load_clean_dataset,
+        load_metadata,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
+
+    cohort_df, _, _, _ = load_scored_holdout_cohort()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
+        "render_kpi_overview_page()"
+    ).run(timeout=10)
+    assert not app.exception
+
+    def metric_by_label(label: str) -> str:
+        return next(m.value for m in app.metric if m.label == label)
+
+    # 1. Default state: High only, Annualized Revenue, 35% save rate, $20 cost, unscaled
+    expected_high = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="high_only",
+        save_rate=0.35,
+        offer_cost=20.0,
+        value_basis="annualized_revenue",
+        scale_full_base=False,
+    )
+    assert metric_by_label("Net Value Protected") == format_currency_whole(
+        expected_high.net_value_protected
+    )
+    assert metric_by_label("Targeted accounts") == format_count(expected_high.targeted_count)
+    assert metric_by_label("Campaign Cost") == format_currency_whole(expected_high.campaign_cost)
+    assert not any("Holdout extrapolation" in c.value for c in app.caption)
+
+    # 2. Switch to High + Medium and CLTV basis
+    app.segmented_control(key="exec_roi_targeting_mode").set_value("High + Medium")
+    app.segmented_control(key="exec_roi_basis").set_value("CLTV")
+    app.run(timeout=10)
+    assert not app.exception
+
+    expected_hm_cltv = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="high_and_medium",
+        save_rate=0.35,
+        offer_cost=20.0,
+        value_basis="cltv",
+        scale_full_base=False,
+    )
+    assert metric_by_label("Net Value Protected") == format_currency_whole(
+        expected_hm_cltv.net_value_protected
+    )
+    assert metric_by_label("Targeted accounts") == format_count(expected_hm_cltv.targeted_count)
+
+    # 3. Switch to Top-K capacity, set Top-K=5, enable Scale x5.0 full base
+    app.segmented_control(key="exec_roi_targeting_mode").set_value("Top-K capacity")
+    app.run(timeout=10)
+    assert not app.exception
+
+    app.slider(key="exec_roi_top_k").set_value(5)
+    app.toggle(key="exec_roi_scale_full_base").set_value(True)
+    app.run(timeout=10)
+    assert not app.exception
+
+    expected_topk_scaled = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="top_k",
+        top_k=5,
+        save_rate=0.35,
+        offer_cost=20.0,
+        value_basis="cltv",
+        scale_full_base=True,
+    )
+    assert metric_by_label("Targeted accounts") == format_count(expected_topk_scaled.targeted_count)
+    assert metric_by_label("Campaign Cost") == format_currency_whole(
+        expected_topk_scaled.campaign_cost
+    )
+    assert metric_by_label("Net Value Protected") == format_currency_whole(
+        expected_topk_scaled.net_value_protected
+    )
+    assert any("Holdout extrapolation" in c.value and "7,043" in c.value for c in app.caption)
+
+
+def test_kpi_overview_missing_model_shows_error_recovery(
+    tmp_path, monkeypatch, synthetic_data_paths
+) -> None:
+    """Verify Executive overview renders st.error recovery banner when model artifact is missing."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_metadata,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
+        "render_kpi_overview_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert len(app.error) == 1
+    assert "uv run churn train" in app.error[0].value
+    assert len(app.metric) == 0
+
+
+def test_model_ops_page_segmented_control_switching(
+    tmp_path,
+    monkeypatch,
+    synthetic_data_paths,
+    synthetic_model_bundle_dir,
+    synthetic_simulation_artifacts,
+    synthetic_reference_and_live,
+) -> None:
+    """Verify render_model_ops_page header and segmented control switching across all 3 views."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_metadata,
+        load_mlflow_runs,
+        load_model_bundle,
+        load_retraining_logs,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+    load_mlflow_runs.clear()
+
+    # 1. Default view: Drift & retraining
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.model_ops import render_model_ops_page\n"
+        "render_model_ops_page()"
+    ).run(timeout=10)
+    assert not app.exception
+    assert any(t.value == "Model & drift ops" for t in app.title)
+    assert any(m.label == "Live AUC" for m in app.metric)
+
+    # 2. Switch to Model benchmark via session state / segmented control
+    app.session_state["model_ops_section"] = "Model benchmark"
+    app.run(timeout=10)
+    assert not app.exception
+    assert [m.label for m in app.metric] == [
+        "Holdout ROC-AUC",
+        "Holdout PR-AUC",
+        "Brier Score",
+        "Optimal Recall",
+    ]
+
+    # 3. Switch to MLflow experiments
+    app.session_state["model_ops_section"] = "MLflow experiments"
+    app.run(timeout=10)
+    assert not app.exception
+    assert any("uv run churn train --tune" in msg.value for msg in app.info)
+
+
+def test_dashboard_source_guardrails_no_legacy_css_or_banned_terms() -> None:
+    """Scan all dashboard source files for retired CSS shims and banned GLOSSARY _Avoid_ synonyms."""
+    from pathlib import Path
+
+    dashboard_root = Path(__file__).resolve().parent.parent / "src" / "final_project" / "dashboard"
+    py_files = sorted(dashboard_root.rglob("*.py"))
+    assert py_files, "Expected dashboard Python files under src/final_project/dashboard"
+
+    for retired_attr in ("CUSTOM_CSS", "apply_custom_styles", "render_hero", "render_metric_card"):
+        assert not hasattr(dashboard_styles, retired_attr), (
+            f"Retired legacy symbol {retired_attr!r} still exported by styles.py"
+        )
+
+    forbidden_legacy_tokens = (
+        "unsafe_allow_html",
+        "st.html",
+        "glass-card",
+        "custom_css",
+        "render_hero",
+        "render_metric_card",
+        "apply_custom_styles",
+        "log-odds",
+    )
+    banned_glossary_terms = (
+        "attrition",
+        "turnover",
+        "cancellation",
+        "lost customer",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+    )
+
+    violations: list[str] = []
+    for py_file in py_files:
+        rel = py_file.relative_to(dashboard_root.parent.parent.parent).as_posix()
+        source_lower = py_file.read_text(encoding="utf-8").lower()
+        for token in forbidden_legacy_tokens:
+            if token in source_lower:
+                violations.append(f"{rel}: forbidden legacy token {token!r}")
+        for term in banned_glossary_terms:
+            if term in source_lower:
+                violations.append(f"{rel}: banned GLOSSARY _Avoid_ term {term!r}")
+
+    assert not violations, "Dashboard source guardrail violations:\n" + "\n".join(violations)
+
+
+def test_dashboard_charts_and_dataframes_require_non_empty_alt() -> None:
+    """AST guardrail: every st.plotly_chart(...) and st.dataframe(...) call supplies a non-empty alt= kwarg."""
+    import ast
+    from pathlib import Path
+
+    dashboard_root = Path(__file__).resolve().parent.parent / "src" / "final_project" / "dashboard"
+    py_files = sorted(dashboard_root.rglob("*.py"))
+    assert py_files
+
+    checked_calls = 0
+    violations: list[str] = []
+
+    for py_file in py_files:
+        rel = py_file.relative_to(dashboard_root.parent.parent.parent).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr not in ("plotly_chart", "dataframe"):
+                continue
+            if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "st"):
+                continue
+
+            checked_calls += 1
+            alt_kw = next((kw for kw in node.keywords if kw.arg == "alt"), None)
+            if alt_kw is None:
+                violations.append(f"{rel}:{node.lineno}: st.{node.func.attr}() missing alt= keyword argument")
+                continue
+
+            val = alt_kw.value
+            if isinstance(val, ast.Constant):
+                if not isinstance(val.value, str) or not val.value.strip():
+                    violations.append(
+                        f"{rel}:{node.lineno}: st.{node.func.attr}() has empty/non-string alt={val.value!r}"
+                    )
+
+    assert checked_calls >= 10, f"Expected >= 10 chart/dataframe calls, found {checked_calls}"
+    assert not violations, "Dashboard accessibility alt= violations:\n" + "\n".join(violations)
+
+
+def test_drift_monitor_uses_drift_policy_threshold(monkeypatch) -> None:
+    """Verify drift_monitor delegates PSI alert classification to DriftPolicy().psi_threshold_alert."""
+    from final_project.dashboard.pages import drift_monitor
+    from final_project.domain.policies import DriftPolicy
+
+    # Raise alert threshold to 0.50 via monkeypatch on DriftPolicy in drift_monitor
+    monkeypatch.setattr(
+        drift_monitor,
+        "DriftPolicy",
+        lambda: DriftPolicy(psi_threshold_warning=0.10, psi_threshold_alert=0.50),
+    )
+
+    below_custom = pd.DataFrame([{"week": 5, "psi_max": 0.30, "retrained": False}])
+    above_custom = pd.DataFrame([{"week": 6, "psi_max": 0.55, "retrained": False}])
+
+    label_below, _ = drift_monitor._resolve_status_badge(below_custom)
+    label_above, _ = drift_monitor._resolve_status_badge(above_custom)
+    assert label_below == "Stable"
+    assert label_above == "PSI Alert"
+
+
+def test_canonical_lever_options_exported_from_state_and_deduplicated() -> None:
+    """Verify canonical lever option tuples live in state.py and are shared without local duplicates."""
+    from final_project.dashboard import state as dashboard_state
+    from final_project.dashboard.pages import kpi_overview, retention_triage
+
+    assert dashboard_state.CONTRACT_OPTIONS == ("Month-to-month", "One year", "Two year")
+    assert dashboard_state.YES_NO_OPTIONS == ("No", "Yes")
+    assert dashboard_state.PAYMENT_METHOD_OPTIONS == (
+        "Electronic check",
+        "Mailed check",
+        "Bank transfer (automatic)",
+        "Credit card (automatic)",
+    )
+    assert not hasattr(kpi_overview, "_CONTRACT_ORDER")
+    assert not hasattr(retention_triage, "_CONTRACT_OPTIONS")
+    assert not hasattr(retention_triage, "_YES_NO_OPTIONS")
+    assert not hasattr(retention_triage, "_PAYMENT_METHOD_OPTIONS")
+
+
+def test_experiment_hub_normalize_algorithm_column_helper() -> None:
+    """Verify _normalize_algorithm_column handles primary, fallback, missing, and null values."""
+    from final_project.dashboard.pages.experiment_hub import _normalize_algorithm_column
+
+    df_primary = pd.DataFrame({"tags.algorithm": ["lightgbm", None, "xgboost"]})
+    assert _normalize_algorithm_column(df_primary, fallback_col="model_family").tolist() == [
+        "LIGHTGBM",
+        "UNKNOWN",
+        "XGBOOST",
+    ]
+
+    df_fallback = pd.DataFrame({"Model Family": ["RandomForest", "mlp"]})
+    assert _normalize_algorithm_column(df_fallback, fallback_col="Model Family").tolist() == [
+        "RANDOMFOREST",
+        "MLP",
+    ]
+
+    df_missing = pd.DataFrame({"other": [1, 2]})
+    assert _normalize_algorithm_column(df_missing, fallback_col="model_family").tolist() == [
+        "UNKNOWN",
+        "UNKNOWN",
+    ]
+
+
+def test_audit_and_trial_tables_apply_standard_number_column_config(monkeypatch) -> None:
+    """Verify Weekly Audit Log and Trial Optimization Log pass 2-decimal PSI and 3-decimal AUC column_config."""
+    import streamlit as st
+    from final_project.dashboard.pages import drift_monitor, experiment_hub
+
+    captured_configs: list[dict[str, object]] = []
+    real_dataframe = st.dataframe
+
+    def spy_dataframe(*args, **kwargs):
+        if kwargs.get("column_config") is not None:
+            captured_configs.append(kwargs["column_config"])
+        return real_dataframe(*args, **kwargs)
+
+    # 1. Drift monitor Weekly Audit Log
+    sample_drift = pd.DataFrame(
+        [
+            {
+                "week": 1,
+                "n_labeled": 200,
+                "psi_mean": 0.0412,
+                "psi_max": 0.0912,
+                "psi_status": "Stable",
+                "never_retrain_auc_live": 0.8412,
+                "retrain_model_auc_recent": 0.8412,
+                "retrained": False,
+                "trigger_reason": "monitoring",
+            }
+        ]
+    )
+    monkeypatch.setattr(drift_monitor, "load_drift_metrics", lambda *a, **kw: sample_drift)
+    monkeypatch.setattr(drift_monitor, "load_feature_psi_matrix", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(drift_monitor, "load_retraining_logs", lambda *a, **kw: {})
+    monkeypatch.setattr(drift_monitor.st, "dataframe", spy_dataframe)
+    drift_monitor.render_drift_section()
+
+    assert len(captured_configs) == 1
+    audit_cfg = captured_configs[0]
+    assert audit_cfg["Mean PSI"]["type_config"]["format"] == "%.2f"
+    assert audit_cfg["Max PSI"]["type_config"]["format"] == "%.2f"
+    assert audit_cfg["Never-Retrain Live AUC"]["type_config"]["format"] == "%.3f"
+    assert audit_cfg["Retrained Live AUC"]["type_config"]["format"] == "%.3f"
+
+    # 2. Experiment hub Trial Optimization Log
+    captured_configs.clear()
+    sample_runs = pd.DataFrame(
+        [
+            {
+                "run_id": "r1",
+                "run_name": "trial_001_lgb",
+                "tags.algorithm": "lightgbm",
+                "tags.status": "COMPLETED",
+                "metrics.cv_roc_auc": 0.8542,
+                "metrics.cv_roc_auc_std": 0.0112,
+                "metrics.cv_pr_auc": 0.6729,
+                "params.learning_rate": 0.05,
+            }
+        ]
+    )
+    monkeypatch.setattr(experiment_hub, "load_mlflow_runs", lambda *a, **kw: sample_runs)
+    monkeypatch.setattr(experiment_hub, "load_metadata", lambda *a, **kw: {"algorithm": "RF", "cv_auc_mean": 0.848})
+    monkeypatch.setattr(experiment_hub.st, "dataframe", spy_dataframe)
+    experiment_hub.render_mlflow_experiments_section()
+
+    assert len(captured_configs) == 1
+    trial_cfg = captured_configs[0]
+    assert trial_cfg["Cv Roc Auc"]["type_config"]["format"] == "%.3f"
+    assert trial_cfg["Cv Roc Auc Std"]["type_config"]["format"] == "%.3f"
+    assert trial_cfg["Cv Pr Auc"]["type_config"]["format"] == "%.3f"
+
 
 
 

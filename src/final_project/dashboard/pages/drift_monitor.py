@@ -1,6 +1,10 @@
-"""Page 3: Drift & Retraining Monitor (ADR 0001 Closed-Loop Operations)."""
+"""Drift & Retraining Operations (ADR 0001 Dual Monitoring & Retraining Architecture)."""
 
 from __future__ import annotations
+
+from datetime import date, timedelta
+import re
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -8,18 +12,117 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-from final_project.simulation import SimulationConfig
 from final_project.dashboard.state import (
     load_drift_metrics,
     load_feature_psi_matrix,
+    load_retraining_logs,
 )
 from final_project.dashboard.styles import (
-    apply_custom_styles,
-    render_hero,
-    render_metric_card,
-    style_plotly_figure,
+    CHART_HEIGHT_COMPACT,
+    CHART_HEIGHT_WIDE,
     COLORS,
+    STATUS_BADGE_COLORS,
+    format_auc,
+    format_count,
+    format_psi,
+    render_page_header,
+    style_plotly_figure,
 )
+from final_project.domain.policies import DriftPolicy
+from final_project.simulation import SimulationConfig, run_simulation
+
+_SIMULATION_START_DATE = date(2026, 1, 5)
+_WEEK_NUM_PATTERN = re.compile(r"(\d+)")
+
+RETRAINING_EVENTS_COLUMNS: list[str] = [
+    "Triggered Week",
+    "Trigger Reason",
+    "Pre-Retrain Live AUC",
+    "Post-Retrain Live AUC",
+    "Labeled Samples",
+]
+
+
+def format_week_label(week: int) -> str:
+    """Format a 1-indexed simulation week as a calendar label (e.g., 'Week 1 · Jan 5')."""
+    week_num = int(week)
+    week_date = _SIMULATION_START_DATE + timedelta(days=7 * (week_num - 1))
+    return f"Week {week_num} · {week_date.strftime('%b')} {week_date.day}"
+
+
+def slice_drift_to_week(drift_df: pd.DataFrame, max_week: int) -> pd.DataFrame:
+    """Return a copy of drift metrics filtered to rows known as of ``max_week``."""
+    if drift_df.empty or "week" not in drift_df.columns:
+        return drift_df.copy()
+    return drift_df.loc[drift_df["week"] <= int(max_week)].copy()
+
+
+def slice_psi_matrix_to_week(psi_matrix: pd.DataFrame, max_week: int) -> pd.DataFrame:
+    """Return a copy of the feature-by-week PSI matrix filtered to columns <= ``max_week``."""
+    if psi_matrix.empty:
+        return psi_matrix.copy()
+    keep_cols: list[Any] = []
+    for col in psi_matrix.columns:
+        match = _WEEK_NUM_PATTERN.search(str(col))
+        if match and int(match.group(1)) <= int(max_week):
+            keep_cols.append(col)
+    return psi_matrix[keep_cols].copy()
+
+
+def build_retraining_events_table(
+    drift_df: pd.DataFrame,
+    retraining_logs: dict[int, dict[str, Any]] | None = None,
+) -> pd.DataFrame:
+    """Build a Retraining Events Comparison table using only information present in ``drift_df``."""
+    if drift_df.empty or "retrained" not in drift_df.columns or "week" not in drift_df.columns:
+        return pd.DataFrame(columns=RETRAINING_EVENTS_COLUMNS)
+
+    logs = retraining_logs or {}
+    ordered = drift_df.sort_values("week").reset_index(drop=True)
+    auc_by_week: dict[int, float] = {}
+    if "retrain_model_auc_recent" in ordered.columns:
+        for _, row in ordered.iterrows():
+            val = row["retrain_model_auc_recent"]
+            if pd.notna(val):
+                auc_by_week[int(row["week"])] = float(val)
+
+    records: list[dict[str, str]] = []
+    for _, row in ordered.loc[ordered["retrained"].eq(True)].iterrows():
+        week_num = int(row["week"])
+        log_entry = logs.get(week_num, {})
+
+        raw_reason = row.get("trigger_reason")
+        if pd.isna(raw_reason) or not str(raw_reason).strip():
+            raw_reason = log_entry.get("trigger", "Performance Decay Trigger")
+        reason = str(raw_reason)
+
+        pre_auc = row.get("retrain_model_auc_recent")
+        pre_auc_label = format_auc(float(pre_auc)) if pd.notna(pre_auc) else "Pending"
+
+        next_week = week_num + 1
+        post_auc = auc_by_week.get(next_week)
+        post_auc_label = (
+            format_auc(post_auc)
+            if post_auc is not None
+            else f"Pending Week {next_week}"
+        )
+
+        n_labeled = row.get("n_labeled")
+        if pd.isna(n_labeled):
+            n_labeled = log_entry.get("n_labeled")
+        labeled_label = format_count(int(n_labeled)) if n_labeled is not None and pd.notna(n_labeled) else "Unavailable"
+
+        records.append(
+            {
+                "Triggered Week": format_week_label(week_num),
+                "Trigger Reason": reason,
+                "Pre-Retrain Live AUC": pre_auc_label,
+                "Post-Retrain Live AUC": post_auc_label,
+                "Labeled Samples": labeled_label,
+            }
+        )
+
+    return pd.DataFrame(records, columns=RETRAINING_EVENTS_COLUMNS)
 
 
 def _resolve_baseline_auc_col(drift_df: pd.DataFrame) -> str | None:
@@ -30,8 +133,30 @@ def _resolve_baseline_auc_col(drift_df: pd.DataFrame) -> str | None:
     return None
 
 
-def generate_drift_timeline_chart(drift_df: pd.DataFrame) -> go.Figure:
-    """Generate dual-axis 8-week timeline of live AUC and Population Stability Index (PSI)."""
+def _resolve_status_badge(sliced_drift: pd.DataFrame) -> tuple[str, str]:
+    """Return (label, color) for the monitoring status badge as of the sliced week."""
+    if not sliced_drift.empty and "retrained" in sliced_drift.columns and sliced_drift["retrained"].eq(True).any():
+        return "Retrained", STATUS_BADGE_COLORS["Retrained"]
+    if not sliced_drift.empty:
+        alert_threshold = DriftPolicy().psi_threshold_alert
+        has_psi_alert = (
+            ("psi_max" in sliced_drift.columns and (sliced_drift["psi_max"] >= alert_threshold).any())
+            or (
+                "psi_status" in sliced_drift.columns
+                and sliced_drift["psi_status"].eq("Significant Shift (Drift Detected)").any()
+            )
+        )
+        if has_psi_alert:
+            return "PSI Alert", STATUS_BADGE_COLORS["PSI Alert"]
+    return "Stable", STATUS_BADGE_COLORS["Stable"]
+
+
+def generate_drift_timeline_chart(
+    drift_df: pd.DataFrame,
+    *,
+    drift_start_week: int | None = None,
+) -> go.Figure:
+    """Generate light-mode dual-axis timeline of Live AUC and Population Stability Index (PSI)."""
     fig = make_subplots(
         rows=1,
         cols=1,
@@ -39,121 +164,132 @@ def generate_drift_timeline_chart(drift_df: pd.DataFrame) -> go.Figure:
     )
 
     if drift_df.empty:
-        return style_plotly_figure(fig)
+        return style_plotly_figure(fig, height=CHART_HEIGHT_WIDE)
 
-    weeks = drift_df["week"].tolist()
-    live_auc = drift_df["retrain_model_auc_recent"].tolist()
-    baseline_col = _resolve_baseline_auc_col(drift_df)
-    psi_mean = drift_df["psi_mean"].tolist()
-    retrained = drift_df["retrained"].tolist()
+    onset_week = SimulationConfig().drift_start_week if drift_start_week is None else int(drift_start_week)
+    ordered = drift_df.sort_values("week")
+    weeks = ordered["week"].astype(int).tolist()
+    live_auc = ordered["retrain_model_auc_recent"].tolist()
+    baseline_col = _resolve_baseline_auc_col(ordered)
+    psi_mean = ordered["psi_mean"].tolist()
+    retrained = ordered["retrained"].tolist()
 
-    # 1. Retrain Model Live AUC trace
+    # 1. Adaptive Retraining Live AUC trace
     fig.add_trace(
         go.Scatter(
             x=weeks,
             y=live_auc,
             mode="lines+markers",
-            name="Adaptive Retraining AUC (Recent Live)",
+            name="Adaptive Retraining Live AUC",
             line=dict(color=COLORS["success"], width=3),
             marker=dict(size=8, color=COLORS["success"]),
+            hovertemplate="Week %{x}<br>Retrained Live AUC: %{y:.3f}<extra></extra>",
         ),
         secondary_y=False,
     )
 
-    # 2. Historical Best-Ever Live AUC (Threshold Benchmark)
-    if "best_retrain_auc" in drift_df.columns and drift_df["best_retrain_auc"].notna().any():
+    # 2. Historical Peak Live AUC Benchmark
+    if "best_retrain_auc" in ordered.columns and ordered["best_retrain_auc"].notna().any():
         fig.add_trace(
             go.Scatter(
                 x=weeks,
-                y=drift_df["best_retrain_auc"].tolist(),
+                y=ordered["best_retrain_auc"].tolist(),
                 mode="lines",
-                name="Historical Best Live AUC Benchmark",
-                line=dict(color="#F59E0B", width=2, dash="dot"),
+                name="Peak Live AUC Benchmark",
+                line=dict(color=COLORS["warning"], width=2, dash="dot"),
+                hovertemplate="Week %{x}<br>Peak Live AUC: %{y:.3f}<extra></extra>",
             ),
             secondary_y=False,
         )
 
-    # 3. Never-retrain baseline AUC trace
+    # 3. Never-Retrain Baseline AUC trace (live preferred, static reference fallback)
     if baseline_col is not None:
         baseline_trace_name = (
-            "Never-Retrain Baseline AUC (Live)"
+            "Never-Retrain Baseline (Live AUC)"
             if baseline_col == "never_retrain_auc_live"
-            else "Never-Retrain Baseline AUC (Static Ref)"
+            else "Never-Retrain Baseline (Static Ref)"
         )
         fig.add_trace(
             go.Scatter(
                 x=weeks,
-                y=drift_df[baseline_col].tolist(),
+                y=ordered[baseline_col].tolist(),
                 mode="lines+markers",
                 name=baseline_trace_name,
                 line=dict(color=COLORS["primary"], width=2, dash="dash"),
                 marker=dict(size=6, color=COLORS["primary"]),
+                hovertemplate=f"Week %{{x}}<br>{baseline_trace_name}: %{{y:.3f}}<extra></extra>",
             ),
             secondary_y=False,
         )
 
-    # 3. Unsupervised Mean PSI on secondary axis
+    # 4. Unsupervised Mean PSI on secondary axis
     fig.add_trace(
         go.Scatter(
             x=weeks,
             y=psi_mean,
             mode="lines+markers",
-            name="Unsupervised Drift (Mean PSI)",
-            line=dict(color=COLORS["warning"], width=2, dash="dot"),
-            marker=dict(size=6, color=COLORS["warning"]),
+            name="Mean PSI (Unsupervised)",
+            line=dict(color=COLORS["violet"], width=2, dash="dot"),
+            marker=dict(size=6, color=COLORS["violet"]),
+            hovertemplate="Week %{x}<br>Mean PSI: %{y:.2f}<extra></extra>",
         ),
         secondary_y=True,
     )
 
-    # 4. Highlight Retraining Events
-    retrain_weeks = [w for w, r in zip(weeks, retrained) if r]
-    retrain_aucs = [live_auc[w - 1] for w in retrain_weeks if live_auc[w - 1] is not None]
-
-    fig.add_trace(
-        go.Scatter(
-            x=retrain_weeks,
-            y=retrain_aucs,
-            mode="markers",
-            name="Retraining Event Fired",
-            marker=dict(
-                size=14,
-                color="#EF4444",
-                symbol="triangle-up",
-                line=dict(width=2, color="#FFFFFF"),
+    # 5. Highlight Retraining Trigger Events
+    retrain_points = [
+        (w, float(auc))
+        for w, r, auc in zip(weeks, retrained, live_auc)
+        if bool(r) and pd.notna(auc)
+    ]
+    if retrain_points:
+        fig.add_trace(
+            go.Scatter(
+                x=[pt[0] for pt in retrain_points],
+                y=[pt[1] for pt in retrain_points],
+                mode="markers",
+                name="Performance Decay Trigger",
+                marker=dict(
+                    size=13,
+                    color=COLORS["danger"],
+                    symbol="triangle-up",
+                    line=dict(width=1.5, color=COLORS["bg"]),
+                ),
+                hovertemplate="Week %{x}<br>Retraining Triggered (Live AUC %{y:.3f})<extra></extra>",
             ),
-        ),
-        secondary_y=False,
-    )
+            secondary_y=False,
+        )
 
-    # Vertical line indicating drift onset at Week 5
-    fig.add_vline(
-        x=5,
-        line_width=1.5,
-        line_dash="dash",
-        line_color="#EF4444",
-        annotation_text="Covariate & Concept Drift Onset",
-        annotation_position="top left",
-        annotation_font=dict(color="#EF4444", size=11),
-    )
+    # Vertical drift onset line shown ONLY when max_week >= drift_start_week
+    if max(weeks) >= onset_week:
+        fig.add_vline(
+            x=onset_week,
+            line_width=1.5,
+            line_dash="dash",
+            line_color=COLORS["danger"],
+            annotation_text="Covariate & Concept Drift Onset",
+            annotation_position="top left",
+            annotation_font=dict(color=COLORS["danger"], size=11),
+        )
 
+    fig.update_layout(title="Streaming Retraining Timeline (Live AUC & Mean PSI)")
+    style_plotly_figure(fig, height=CHART_HEIGHT_WIDE)
     fig.update_xaxes(title_text="Simulation Week", dtick=1)
-    fig.update_yaxes(title_text="ROC-AUC Score", secondary_y=False, range=[0.75, 1.05])
-    fig.update_yaxes(title_text="Mean PSI", secondary_y=True, range=[0.0, 0.35])
-
-    fig.update_layout(
-        title="8-Week Streaming Retraining Timeline (ADR 0001 Closed-Loop)",
-        height=400,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    fig.update_yaxes(title_text="Live AUC", secondary_y=False, range=[0.72, 0.96])
+    fig.update_yaxes(
+        title_text="Mean PSI",
+        secondary_y=True,
+        range=[0.0, 0.35],
+        showgrid=False,
     )
-    return style_plotly_figure(fig)
+    return fig
 
 
 def generate_psi_heatmap(psi_matrix: pd.DataFrame) -> go.Figure:
-    """Generate 27-feature x 8-week PSI drift heatmap."""
+    """Generate light-mode feature-by-week Population Stability Index (PSI) heatmap."""
     if psi_matrix.empty:
-        return style_plotly_figure(go.Figure())
+        return style_plotly_figure(go.Figure(), height=CHART_HEIGHT_WIDE)
 
-    # Sort features by max PSI across weeks to bring drifted features to the top
     max_psi = psi_matrix.max(axis=1)
     sorted_features = max_psi.sort_values(ascending=True).index.tolist()
     sorted_df = psi_matrix.loc[sorted_features]
@@ -161,8 +297,10 @@ def generate_psi_heatmap(psi_matrix: pd.DataFrame) -> go.Figure:
     z_vals = sorted_df.values
     x_labels = sorted_df.columns.tolist()
     y_labels = sorted_df.index.tolist()
-
-    text_vals = np.round(z_vals, 3).astype(str)
+    text_vals = [
+        [f"{float(v):.2f}" if pd.notna(v) else "" for v in row]
+        for row in z_vals
+    ]
 
     fig = go.Figure(
         data=go.Heatmap(
@@ -171,34 +309,34 @@ def generate_psi_heatmap(psi_matrix: pd.DataFrame) -> go.Figure:
             y=y_labels,
             text=text_vals,
             texttemplate="%{text}",
-            textfont=dict(size=10, color="#FFFFFF"),
+            textfont=dict(size=10, color=COLORS["text_main"]),
             colorscale=[
-                [0.0, "#0F172A"],
-                [0.05, "#065F46"],
-                [0.15, "#D97706"],
-                [1.0, "#DC2626"],
+                [0.0, "#F8FAFC"],
+                [0.10, "#D1FAE5"],
+                [0.25, "#FEF3C7"],
+                [1.0, "#FDA4AF"],
             ],
             zmin=0.0,
             zmax=1.0,
+            hovertemplate="Feature: %{y}<br>%{x}<br>PSI: %{z:.2f}<extra></extra>",
             colorbar=dict(
                 title="PSI",
                 tickvals=[0.0, 0.10, 0.25, 1.0],
-                ticktext=["0.0 (Base)", "0.10 (Stable)", "0.25 (Drift)", ">1.0 (Severe)"],
+                ticktext=["0.00", "0.10 (Stable)", "0.25 (Alert)", ">=1.00"],
             ),
         )
     )
 
-    fig.update_layout(
-        title="Feature-by-Week Population Stability Index (PSI) Heatmap",
-        height=620,
-        margin=dict(l=180, r=40, t=50, b=40),
-        xaxis=dict(side="bottom"),
-    )
-    return style_plotly_figure(fig)
+    fig.update_layout(title="Feature-by-Week Population Stability Index (PSI) Heatmap")
+    style_plotly_figure(fig, height=max(420, min(640, 22 * len(y_labels) + 120)))
+    fig.update_layout(margin=dict(l=180, r=40, t=56, b=40))
+    fig.update_xaxes(side="bottom", showgrid=False)
+    fig.update_yaxes(showgrid=False)
+    return fig
 
 
 def generate_sample_decay_curve(decay_rate: float = 0.85, n_weeks: int = 8) -> go.Figure:
-    """Generate exponential sample decay weighting curve (w = decay_rate^age)."""
+    """Generate light-mode Exponential Sample Decay weighting curve (w = decay_rate^age)."""
     ages = np.arange(0, n_weeks + 1)
     weights = decay_rate**ages
 
@@ -208,173 +346,275 @@ def generate_sample_decay_curve(decay_rate: float = 0.85, n_weeks: int = 8) -> g
             x=ages,
             y=weights,
             mode="lines+markers",
-            name=f"Sample Weight (Rate = {decay_rate})",
+            name=f"Sample Weight (rate = {decay_rate:.2f})",
             line=dict(color=COLORS["primary"], width=2.5),
-            marker=dict(size=8, color=COLORS["secondary"]),
+            marker=dict(size=8, color=COLORS["primary"]),
             fill="tozeroy",
-            fillcolor="rgba(139, 92, 246, 0.12)",
+            fillcolor="rgba(2, 132, 199, 0.12)",
+            hovertemplate="Age: %{x} weeks<br>Weight: %{y:.2f}<extra></extra>",
         )
     )
 
-    fig.update_layout(
-        title="Exponential Sample Decay Weighting (ADR 0001)",
-        xaxis_title="Sample Age in Weeks (Current Week = 0)",
-        yaxis_title="Retraining Sample Weight (w)",
-        height=340,
-        xaxis=dict(dtick=1),
-        yaxis=dict(range=[0, 1.1]),
-    )
-    return style_plotly_figure(fig)
+    fig.update_layout(title="Exponential Sample Decay Weighting (ADR 0001)")
+    style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
+    fig.update_xaxes(title_text="Sample Age in Weeks (Current Week = 0)", dtick=1)
+    fig.update_yaxes(title_text="Retraining Sample Weight (w)", range=[0.0, 1.08])
+    return fig
 
 
-def render_drift_monitor_page() -> None:
-    """Render the Drift & Retraining Monitor dashboard page."""
-    render_hero(
-        title="Streaming Drift & Retraining Operations",
-        subtitle="Live 8-week production simulation tracking covariate drift, Population Stability Index (PSI), and adaptive retraining triggers under ADR 0001.",
-        badge="ADR 0001 Operations",
-    )
-
-    # 1. Load simulation artifacts
+def render_drift_section() -> None:
+    """Render the Drift & Retraining Operations section (composable inside Model & drift ops)."""
     drift_df = load_drift_metrics()
     psi_matrix = load_feature_psi_matrix()
+    retraining_logs = load_retraining_logs()
+    using_in_memory = False
 
     if drift_df.empty:
-        st.info("ℹ️ No drift metrics found in `data/drift/drift_metrics.csv`. Run `churn simulate` or `python notebooks/simulate_retraining.py` to produce weekly streaming metrics.")
+        in_memory = st.session_state.get("in_memory_drift_result")
+        if in_memory is None:
+            st.info(
+                "No drift simulation artifacts found in `data/drift/drift_metrics.csv`. "
+                "Run `uv run churn simulate` from the project root, or launch an ephemeral in-memory simulation below."
+            )
+            if st.button("Run 8-week simulation now", type="primary", key="run_in_memory_sim"):
+                with st.spinner("Running 8-week streaming drift simulation in memory…"):
+                    in_memory = run_simulation(save_artifacts=False)
+                    st.session_state["in_memory_drift_result"] = in_memory
+        if in_memory is None:
+            return
+        drift_df = in_memory.drift_metrics.copy()
+        psi_matrix = (
+            in_memory.psi_matrix.copy()
+            if in_memory.psi_matrix is not None
+            else pd.DataFrame()
+        )
+        retraining_logs = {}
+        using_in_memory = True
+
+    available_weeks = sorted(int(w) for w in drift_df["week"].dropna().unique())
+    if not available_weeks:
+        st.info("Drift metrics file contains no weekly records. Run `uv run churn simulate` to regenerate.")
         return
 
-    # 2. Executive Stat Cards
-    total_weeks = len(drift_df)
-    retrain_count = int(drift_df["retrained"].sum()) if "retrained" in drift_df.columns else 0
-    feature_psi = psi_matrix.stack().dropna()
-    peak_feature_label = "Feature attribution unavailable"
+    # Prominent Timeline Scrubber & Status Badge
+    with st.container(border=True):
+        scrub_col, badge_col = st.columns([4, 1], vertical_alignment="center")
+        with scrub_col:
+            selected_week = st.select_slider(
+                "Timeline Scrubber — inspect monitoring state as of",
+                options=available_weeks,
+                value=available_weeks[-1],
+                format_func=format_week_label,
+                key="drift_timeline_week",
+                help="Slices all KPIs, charts, and retraining logs to show only information known by the selected week.",
+            )
+        sliced_drift = slice_drift_to_week(drift_df, selected_week)
+        sliced_psi = slice_psi_matrix_to_week(psi_matrix, selected_week)
+        badge_label, badge_color = _resolve_status_badge(sliced_drift)
+        with badge_col:
+            st.badge(badge_label, color=badge_color)
+            if using_in_memory:
+                st.caption("In-memory run")
+
+    # Compute week-sliced KPI metrics
+    retrain_weeks = (
+        sliced_drift.loc[sliced_drift["retrained"].eq(True), "week"].astype(int).tolist()
+        if "retrained" in sliced_drift.columns
+        else []
+    )
+    retrain_count = len(retrain_weeks)
+
+    feature_psi = sliced_psi.stack().dropna() if not sliced_psi.empty else pd.Series(dtype=float)
     if feature_psi.empty:
-        peak_psi = drift_df["psi_max"].max() if "psi_max" in drift_df.columns else np.nan
+        peak_psi = float(sliced_drift["psi_max"].max()) if "psi_max" in sliced_drift.columns and sliced_drift["psi_max"].notna().any() else None
+        peak_delta = "Feature attribution unavailable"
     else:
         peak_feature, peak_week = feature_psi.idxmax()
-        peak_psi = feature_psi.loc[peak_feature, peak_week]
-        peak_feature_label = f"{peak_feature} ({peak_week})"
+        peak_psi = float(feature_psi.loc[peak_feature, peak_week])
+        peak_delta = f"{peak_feature} ({peak_week})"
 
-    live_auc = drift_df["retrain_model_auc_recent"].dropna()
-    latest_auc = float(live_auc.iloc[-1]) if not live_auc.empty else None
-
-    # Dynamically compute deltas from data
-    retrain_weeks = (
-        drift_df.loc[drift_df["retrained"].eq(True), "week"].tolist()
-        if "retrained" in drift_df.columns else []
+    live_auc_series = (
+        sliced_drift["retrain_model_auc_recent"].dropna()
+        if "retrain_model_auc_recent" in sliced_drift.columns
+        else pd.Series(dtype=float)
     )
-    retrain_delta = f"Weeks {retrain_weeks}" if retrain_weeks else "No retrain events"
+    latest_auc = float(live_auc_series.iloc[-1]) if not live_auc_series.empty else None
 
-    drift_weeks = drift_df[drift_df["psi_status"] == "Significant Shift (Drift Detected)"]["week"].tolist() if "psi_status" in drift_df.columns else []
-    psi_delta = f"Week {drift_weeks[0]} Onset (Drift)" if drift_weeks else "No Significant Drift"
-
-    baseline_col = _resolve_baseline_auc_col(drift_df)
-    auc_delta_variant = "neutral"
+    baseline_col = _resolve_baseline_auc_col(sliced_drift)
     if latest_auc is None:
-        auc_delta = "Awaiting released labels"
+        auc_delta = "Awaiting Label Lag release"
     elif baseline_col is not None:
-        never_auc = float(drift_df[baseline_col].dropna().iloc[-1])
+        never_auc = float(sliced_drift[baseline_col].dropna().iloc[-1])
         auc_diff = latest_auc - never_auc
-        auc_delta = f"{auc_diff:+.3f} vs Never-Retrain"
-        auc_delta_variant = "positive" if auc_diff >= 0 else "negative"
+        auc_delta = f"{auc_diff:+.3f} vs never-retrain"
     else:
-        auc_delta = "Baseline Unavailable"
+        auc_delta = "Baseline unavailable"
+
+    latest_labeled = (
+        int(sliced_drift["n_labeled"].iloc[-1])
+        if "n_labeled" in sliced_drift.columns and pd.notna(sliced_drift["n_labeled"].iloc[-1])
+        else 0
+    )
+    label_lag_weeks = SimulationConfig().label_delay_weeks
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        render_metric_card(
-            label="Streaming Timeline",
-            value=f"{total_weeks} Weeks",
-            delta=f"{SimulationConfig().label_delay_weeks}-Week Label Lag",
-            delta_variant="neutral",
-            subtext="Weekly batch cycle",
-            icon="⏱️",
+        st.metric(
+            label="Live AUC",
+            value=format_auc(latest_auc) if latest_auc is not None else "Pending",
+            delta=auc_delta,
+            border=True,
+            help="Strict prequential out-of-sample ROC-AUC computed on newly released ground-truth labels before any retraining fit.",
         )
     with c2:
-        render_metric_card(
-            label="Retraining Triggers",
-            value=f"{retrain_count} Events",
-            delta=retrain_delta,
-            delta_variant="positive",
-            subtext="Dual drift monitoring",
-            icon="🔄",
+        alert_threshold = DriftPolicy().psi_threshold_alert
+        st.metric(
+            label="Peak Feature PSI",
+            value=format_psi(peak_psi) if peak_psi is not None else "Unavailable",
+            delta=peak_delta,
+            delta_color="inverse" if peak_psi is not None and peak_psi >= alert_threshold else "off",
+            border=True,
+            help="Population Stability Index (PSI) measures Covariate Drift between Reference Data and incoming weekly batches (>= 0.25 signals significant shift).",
         )
     with c3:
-        render_metric_card(
-            label="Peak Feature PSI",
-            value=f"{peak_psi:.2f}" if pd.notna(peak_psi) else "Unavailable",
-            delta=psi_delta,
-            delta_variant="negative" if drift_weeks else "neutral",
-            subtext=peak_feature_label,
-            icon="⚠️",
+        st.metric(
+            label="Performance Decay Trigger",
+            value=f"{retrain_count} event{'s' if retrain_count != 1 else ''}",
+            delta=f"Triggered Week {', '.join(str(w) for w in retrain_weeks)}" if retrain_weeks else "Monitoring",
+            delta_color="normal" if retrain_weeks else "off",
+            border=True,
+            help="Supervised decision rule that fires retraining when recent Live AUC drops more than 0.05 below historical peak Live AUC.",
         )
     with c4:
-        render_metric_card(
-            label="Live Retrained AUC",
-            value=f"{latest_auc:.4f}" if latest_auc is not None else "Unavailable",
-            delta=auc_delta,
-            delta_variant=auc_delta_variant,
-            subtext="Post-drift recovery",
-            icon="🎯",
+        st.metric(
+            label="Label Lag",
+            value=f"{label_lag_weeks} weeks",
+            delta=f"{format_count(latest_labeled)} labeled samples",
+            delta_color="off",
+            border=True,
+            help="Two-week delay between observing customer features and receiving ground-truth churn outcomes.",
         )
 
-    st.markdown("<div style='height: 1.25rem;'></div>", unsafe_allow_html=True)
+    # Dual Monitoring Timeline Chart
+    st.subheader("Dual Monitoring & Retraining Architecture")
+    st.caption(
+        f"Showing telemetry through {format_week_label(selected_week)}. "
+        "Unsupervised Population Stability Index (PSI) alerts immediately on incoming features; "
+        "supervised retraining waits for Label Lag release."
+    )
+    fig_timeline = generate_drift_timeline_chart(sliced_drift)
+    st.plotly_chart(
+        fig_timeline,
+        width="stretch",
+        alt=f"Weekly Live AUC and Mean PSI timeline through {format_week_label(selected_week)}",
+    )
 
-    # 3. 8-Week Streaming Retraining Timeline
-    st.markdown("#### 📈 Dual Monitoring Timeline (ADR 0001)")
-    st.caption("Visualizing live rolling AUC performance decay alongside unsupervised Population Stability Index (PSI).")
-    fig_timeline = generate_drift_timeline_chart(drift_df)
-    st.plotly_chart(fig_timeline, width="stretch", alt="Weekly live ROC-AUC and Population Stability Index")
+    # Retraining Events Comparison Table
+    st.subheader("Retraining Events Comparison")
+    events_df = build_retraining_events_table(sliced_drift, retraining_logs)
+    if events_df.empty:
+        st.caption(
+            f"No Performance Decay Trigger events recorded through {format_week_label(selected_week)}."
+        )
+    else:
+        st.dataframe(
+            events_df,
+            hide_index=True,
+            width="stretch",
+            alt=f"Retraining events comparison through {format_week_label(selected_week)}",
+        )
 
-    st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
+    # Detailed Diagnostics Tabs
+    tab_psi, tab_decay, tab_audit = st.tabs(
+        ["Feature PSI Heatmap", "Exponential Sample Decay", "Weekly Audit Log"]
+    )
 
-    # 4. Tabs: Feature PSI Heatmap & Sample Decay Weighting
-    tab1, tab2, tab3 = st.tabs(["🔥 Feature PSI Heatmap", "⚖️ Exponential Sample Decay", "📋 Retraining Event Audit"])
-
-    with tab1:
-        st.markdown("##### 🔍 27-Feature Distribution Stability Heatmap across Weeks 1–8")
-        st.caption("Green (< 0.10) = Stable; Amber (0.10–0.25) = Moderate Shift; Red (>= 0.25) = Significant Covariate Drift.")
-        if not psi_matrix.empty:
-            fig_heatmap = generate_psi_heatmap(psi_matrix)
-            st.plotly_chart(fig_heatmap, width="stretch", alt="Population Stability Index by feature and week")
+    with tab_psi:
+        st.caption(
+            "Population Stability Index (PSI) by feature and week: < 0.10 stable, 0.10–0.25 moderate shift, >= 0.25 significant Covariate Drift."
+        )
+        if not sliced_psi.empty:
+            fig_heatmap = generate_psi_heatmap(sliced_psi)
+            st.plotly_chart(
+                fig_heatmap,
+                width="stretch",
+                alt=f"Feature-by-week Population Stability Index heatmap through {format_week_label(selected_week)}",
+            )
         else:
-            st.info("Feature-level weekly data not available for heatmap.")
+            st.info("Feature-level weekly PSI breakdown is unavailable for this run.")
 
-    with tab2:
+    with tab_decay:
         col_decay, col_text = st.columns([3, 2])
         with col_decay:
-            decay_rate_slider = st.slider("Exponential Decay Factor (rate)", 0.50, 0.99, 0.85, 0.05)
+            decay_rate_slider = st.slider(
+                "Exponential Sample Decay factor",
+                0.50,
+                0.99,
+                0.85,
+                0.05,
+                help="Discount factor applied per week of sample age (w = rate^weeks_old) during retraining.",
+            )
             fig_decay = generate_sample_decay_curve(decay_rate=decay_rate_slider)
-            st.plotly_chart(fig_decay, width="stretch", alt="Retraining sample weight by age in weeks")
+            st.plotly_chart(
+                fig_decay,
+                width="stretch",
+                alt=f"Exponential Sample Decay weight curve for rate {decay_rate_slider:.2f}",
+            )
         with col_text:
-            st.markdown("##### 🧠 ADR 0001 Decision Context")
+            st.markdown("##### ADR 0001 Weighting Rationale")
             st.markdown(
                 f"""
-                - **The Challenge**: After covariate/concept drift at Week 5, older samples reflect stale data distributions.
-                - **Why Not a Sliding Window?** Sliding windows drop sample size drastically, leading to high-variance models.
-                - **Why Not an Expanding Window?** Expanding windows dilute recent drifted patterns with years of obsolete records.
-                - **The Solution (0.85^weeks_old)**: Every historical sample is retained, but exponentially discounted based on its age.
-                - **Operational Impact**: At decay rate **{decay_rate_slider}**, 4-week-old samples carry a weight of **{decay_rate_slider**4:.1%}**, allowing newly drifted relationships to guide the decision boundaries.
-
+                - **Post-drift adaptation**: After Covariate Drift and Concept Drift begin at Week 5, older batches reflect stale patterns.
+                - **Exponential Sample Decay (`{decay_rate_slider:.2f}^weeks_old`)**: Retains historical volume while downweighting older weeks so recent post-drift labels steer decision boundaries.
+                - **Effective weight**: At rate **{decay_rate_slider:.2f}**, 4-week-old samples receive **{decay_rate_slider**4:.1%}** weight relative to current-week samples.
                 """
             )
 
-    with tab3:
-        st.markdown("##### 📋 Retraining Trigger Event Logs")
+    with tab_audit:
         table_cols = ["week", "n_labeled", "psi_mean", "psi_max", "psi_status"]
-        table_headers = ["Week", "Labeled N", "Mean PSI", "Max PSI", "PSI Status"]
+        table_headers = ["Week", "Labeled Samples", "Mean PSI", "Max PSI", "PSI Status"]
         if baseline_col is not None:
             table_cols.append(baseline_col)
             table_headers.append(
-                "Baseline Live AUC" if baseline_col == "never_retrain_auc_live" else "Baseline Ref AUC"
+                "Never-Retrain Live AUC"
+                if baseline_col == "never_retrain_auc_live"
+                else "Never-Retrain Ref AUC"
             )
         table_cols.extend(["retrain_model_auc_recent", "retrained", "trigger_reason"])
-        table_headers.extend(["Retrained Live AUC", "Retrained?", "Decision Trigger Reason"])
-        display_df = drift_df[table_cols].copy()
+        table_headers.extend(["Retrained Live AUC", "Retrained", "Trigger Reason"])
+        display_df = sliced_drift[table_cols].copy()
         display_df.columns = table_headers
-        st.dataframe(display_df, hide_index=True, width="stretch", alt="Retraining events and their triggers by week")
+        audit_column_config: dict[str, Any] = {
+            "Mean PSI": st.column_config.NumberColumn("Mean PSI", format="%.2f"),
+            "Max PSI": st.column_config.NumberColumn("Max PSI", format="%.2f"),
+            "Retrained Live AUC": st.column_config.NumberColumn("Retrained Live AUC", format="%.3f"),
+        }
+        if baseline_col is not None:
+            baseline_header = (
+                "Never-Retrain Live AUC"
+                if baseline_col == "never_retrain_auc_live"
+                else "Never-Retrain Ref AUC"
+            )
+            audit_column_config[baseline_header] = st.column_config.NumberColumn(
+                baseline_header, format="%.3f"
+            )
+        st.dataframe(
+            display_df,
+            hide_index=True,
+            width="stretch",
+            column_config=audit_column_config,
+            alt=f"Weekly drift and retraining audit log through {format_week_label(selected_week)}",
+        )
+
+
+def render_drift_monitor_page() -> None:
+    """Render the standalone Drift & Retraining Monitor page."""
+    render_page_header(
+        "Drift & retraining",
+        "Dual Monitoring & Retraining Architecture tracking Population Stability Index (PSI), Label Lag, and Live AUC.",
+    )
+    render_drift_section()
 
 
 if __name__ == "__main__":
-    apply_custom_styles()
     render_drift_monitor_page()

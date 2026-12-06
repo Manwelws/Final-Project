@@ -23,10 +23,16 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from final_project.data import get_stratified_split, load_features_and_target
-from final_project.evaluation import compute_metrics_at_threshold
-from final_project.registry import ModelBundle
 from final_project.domain.cost import CostMatrix
 from final_project.domain.risk import get_risk_playbook
+from final_project.evaluation import compute_metrics_at_threshold
+from final_project.explainability import (
+    CustomerExplanation,
+    explain_customer_instance,
+    get_or_create_explainer,
+)
+from final_project.registry import ModelBundle
+from final_project.serving.adapter import encode_raw_profile
 
 logger = logging.getLogger(__name__)
 
@@ -545,4 +551,163 @@ def compute_grounded_holdout_roi(
         net_value_protected=net_value_protected,
         net_roi_pct=net_roi_pct,
         gross_return_multiple=gross_return_multiple,
+    )
+
+
+WHAT_IF_LEVERS: tuple[str, ...] = (
+    "contract",
+    "monthly_charges",
+    "tech_support",
+    "online_security",
+    "payment_method",
+)
+
+CONTRACT_OPTIONS: tuple[str, ...] = ("Month-to-month", "One year", "Two year")
+YES_NO_OPTIONS: tuple[str, ...] = ("No", "Yes")
+PAYMENT_METHOD_OPTIONS: tuple[str, ...] = (
+    "Electronic check",
+    "Mailed check",
+    "Bank transfer (automatic)",
+    "Credit card (automatic)",
+)
+
+_VALID_CONTRACTS: frozenset[str] = frozenset(CONTRACT_OPTIONS)
+_VALID_YES_NO: frozenset[str] = frozenset(YES_NO_OPTIONS)
+_VALID_PAYMENT_METHODS: frozenset[str] = frozenset(PAYMENT_METHOD_OPTIONS)
+
+
+@dataclass(frozen=True)
+class SHAPShiftEntry:
+    """Before/after parent-feature SHAP attribution shift for a What-If counterfactual."""
+
+    feature: str
+    before_shap: float
+    after_shap: float
+    delta_shap: float
+
+
+@dataclass(frozen=True)
+class WhatIfResult:
+    """Ephemeral 5-lever What-If counterfactual score, tier shift, and SHAP shift summary."""
+
+    before_prob: float
+    after_prob: float
+    delta_pp: float
+    before_tier: str
+    after_tier: str
+    cutoff: float
+    before_explanation: CustomerExplanation
+    after_explanation: CustomerExplanation
+    top_shap_shifts: list[SHAPShiftEntry]
+
+
+@st.cache_resource(show_spinner=False)
+def load_shap_explainer(model_dir: str = "models") -> Any:
+    """Load and cache a reusable SHAP explainer for the production model."""
+    return get_or_create_explainer(load_model_bundle(model_dir).model)
+
+
+def _validate_what_if_override(key: str, value: Any) -> Any:
+    """Validate canonical values for one of the 5 editable What-If levers."""
+    if key == "contract":
+        if not isinstance(value, str) or value not in _VALID_CONTRACTS:
+            raise ValueError(
+                f"Invalid contract value {value!r}; expected one of {sorted(_VALID_CONTRACTS)}"
+            )
+        return value
+    if key in ("tech_support", "online_security"):
+        if not isinstance(value, str) or value not in _VALID_YES_NO:
+            raise ValueError(
+                f"Invalid {key} value {value!r}; expected one of {sorted(_VALID_YES_NO)}"
+            )
+        return value
+    if key == "payment_method":
+        if not isinstance(value, str) or value not in _VALID_PAYMENT_METHODS:
+            raise ValueError(
+                f"Invalid payment_method value {value!r}; expected one of {sorted(_VALID_PAYMENT_METHODS)}"
+            )
+        return value
+    if key == "monthly_charges":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"Invalid monthly_charges value {value!r}; expected a positive number")
+        numeric = float(value)
+        if not math.isfinite(numeric) or numeric <= 0.0:
+            raise ValueError(f"monthly_charges must be finite and > 0, got {value!r}")
+        return numeric
+    return value
+
+
+def _explanation_parent_shap_map(explanation: CustomerExplanation) -> dict[str, float]:
+    """Aggregate signed parent-feature SHAP contributions from a CustomerExplanation."""
+    shap_map: dict[str, float] = {}
+    for feat, val in explanation.risk_drivers:
+        shap_map[feat] = shap_map.get(feat, 0.0) + float(val)
+    for feat, val in explanation.protective_factors:
+        shap_map[feat] = shap_map.get(feat, 0.0) + float(val)
+    return shap_map
+
+
+def evaluate_what_if_scenario(
+    base_profile: dict[str, Any],
+    overrides: dict[str, Any],
+    *,
+    bundle: ModelBundle,
+    base_explanation: CustomerExplanation | None = None,
+    explainer: Any | None = None,
+    top_k_shifts: int = 3,
+) -> WhatIfResult:
+    """Evaluate an ephemeral 5-lever What-If intervention without mutating base_profile."""
+    if top_k_shifts < 0:
+        raise ValueError(f"top_k_shifts must be >= 0, got {top_k_shifts!r}")
+
+    modified_profile = dict(base_profile)
+    for lever in WHAT_IF_LEVERS:
+        if lever in overrides:
+            modified_profile[lever] = _validate_what_if_override(lever, overrides[lever])
+
+    before_df = encode_raw_profile(base_profile)
+    after_df = encode_raw_profile(modified_profile)
+
+    before_risk = bundle.predict_risk(before_df)
+    after_risk = bundle.predict_risk(after_df)
+
+    before_prob = float(before_risk.probabilities[0])
+    after_prob = float(after_risk.probabilities[0])
+    delta_pp = (after_prob - before_prob) * 100.0
+    before_tier = str(before_risk.risk_tiers[0])
+    after_tier = str(after_risk.risk_tiers[0])
+    cutoff = float(before_risk.threshold_applied)
+
+    resolved_before_exp = (
+        base_explanation
+        if base_explanation is not None
+        else explain_customer_instance(bundle.model, before_df, explainer=explainer)
+    )
+    after_exp = explain_customer_instance(bundle.model, after_df, explainer=explainer)
+
+    before_map = _explanation_parent_shap_map(resolved_before_exp)
+    after_map = _explanation_parent_shap_map(after_exp)
+
+    all_features = sorted(set(before_map) | set(after_map))
+    shifts = [
+        SHAPShiftEntry(
+            feature=feat,
+            before_shap=before_map.get(feat, 0.0),
+            after_shap=after_map.get(feat, 0.0),
+            delta_shap=after_map.get(feat, 0.0) - before_map.get(feat, 0.0),
+        )
+        for feat in all_features
+    ]
+    shifts.sort(key=lambda entry: (-abs(entry.delta_shap), entry.feature))
+
+    return WhatIfResult(
+        before_prob=before_prob,
+        after_prob=after_prob,
+        delta_pp=delta_pp,
+        before_tier=before_tier,
+        after_tier=after_tier,
+        cutoff=cutoff,
+        before_explanation=resolved_before_exp,
+        after_explanation=after_exp,
+        top_shap_shifts=shifts[:top_k_shifts],
     )

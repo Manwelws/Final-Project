@@ -1,4 +1,4 @@
-"""Page 5: MLflow Experiment Hub & Parameter Tuning Viewer."""
+"""MLflow Experiment Hub & Optuna Hyperparameter Tuning Viewer."""
 
 from __future__ import annotations
 
@@ -9,13 +9,42 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from final_project.dashboard.state import load_mlflow_runs, load_metadata
+from final_project.dashboard.state import load_metadata, load_mlflow_runs
 from final_project.dashboard.styles import (
-    apply_custom_styles,
-    render_hero,
-    render_metric_card,
+    CHART_HEIGHT_COMPACT,
+    COLORS,
+    format_auc,
+    format_count,
+    render_page_header,
     style_plotly_figure,
 )
+
+_EMPTY_MLFLOW_MESSAGE = (
+    "No MLflow optimization runs logged locally yet. Run `uv run churn train --tune` to record Optuna trials, "
+    "or use **Model benchmark** above to inspect the production champion."
+)
+
+_ALGORITHM_COLORS: dict[str, str] = {
+    "STACKING_ENSEMBLE": COLORS["danger"],
+    "VOTING_ENSEMBLE": COLORS["violet"],
+    "LOGISTIC_REGRESSION": COLORS["success"],
+    "BAGGED_LOGISTIC": COLORS["cyan"],
+    "LIGHTGBM": COLORS["primary"],
+    "XGBOOST": COLORS["warning"],
+    "RANDOM_FOREST": "#4F46E5",
+    "RANDOMFOREST": "#4F46E5",
+    "MLP": "#DC2626",
+    "UNKNOWN": COLORS["gray"],
+}
+
+
+def _normalize_algorithm_column(df: pd.DataFrame, *, fallback_col: str) -> pd.Series:
+    """Return an uppercase algorithm label Series using tags.algorithm, fallback_col, or UNKNOWN."""
+    if "tags.algorithm" in df.columns:
+        return df["tags.algorithm"].fillna("UNKNOWN").astype(str).str.upper()
+    if fallback_col in df.columns:
+        return df[fallback_col].fillna("UNKNOWN").astype(str).str.upper()
+    return pd.Series("UNKNOWN", index=df.index, dtype="object")
 
 
 def generate_parameter_scatter(
@@ -23,27 +52,19 @@ def generate_parameter_scatter(
     param_col: str = "params.learning_rate",
     metric_col: str = "metrics.cv_roc_auc",
 ) -> go.Figure:
-    """Generate an interactive scatter plot of hyperparameter vs validation metric."""
+    """Generate a light-mode scatter plot of hyperparameter value vs CV ROC-AUC."""
     if df.empty or param_col not in df.columns or metric_col not in df.columns:
         fig = go.Figure()
         fig.update_layout(title="No trials available for selected parameter")
-        style_plotly_figure(fig)
-        return fig
+        return style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
 
     clean_df = df.dropna(subset=[param_col, metric_col]).copy()
     if clean_df.empty:
-        # Fallback empty figure
         fig = go.Figure()
         fig.update_layout(title="No trials available for selected parameter")
-        style_plotly_figure(fig)
-        return fig
+        return style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
 
-    if "tags.algorithm" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["tags.algorithm"].fillna("UNKNOWN").astype(str).str.upper()
-    elif "model_family" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["model_family"].astype(str).str.upper()
-    else:
-        clean_df["Algorithm"] = "UNKNOWN"
+    clean_df["Algorithm"] = _normalize_algorithm_column(clean_df, fallback_col="model_family")
 
     if "tags.status" in clean_df.columns:
         clean_df["Status"] = clean_df["tags.status"].fillna("COMPLETED").astype(str)
@@ -55,111 +76,68 @@ def generate_parameter_scatter(
 
     hover_dict: dict[str, Any] = {
         param_col: ":.4f" if "learning_rate" in param_col else True,
-        metric_col: ":.4f",
+        metric_col: ":.3f",
     }
     if "tags.balanced" in clean_df.columns:
         hover_dict["tags.balanced"] = True
-
-    color_map = {
-        "STACKING_ENSEMBLE": "#EC4899",
-        "VOTING_ENSEMBLE": "#8B5CF6",
-        "LOGISTIC_REGRESSION": "#10B981",
-        "BAGGED_LOGISTIC": "#14B8A6",
-        "LIGHTGBM": "#3B82F6",
-        "XGBOOST": "#F59E0B",
-        "RANDOM_FOREST": "#6366F1",
-        "RANDOMFOREST": "#6366F1",
-        "MLP": "#EF4444",
-        "UNKNOWN": "#9CA3AF",
-    }
 
     fig = px.scatter(
         clean_df,
         x=param_col,
         y=metric_col,
         color="Algorithm",
-        color_discrete_map=color_map,
+        color_discrete_map=_ALGORITHM_COLORS,
         symbol="Status",
         hover_name="run_name",
         hover_data=hover_dict,
         title=f"Hyperparameter Sensitivity: {param_col.replace('params.', '')} vs CV ROC-AUC",
     )
 
-    style_plotly_figure(fig)
-    fig.update_layout(
-        xaxis_title=param_col.replace("params.", "").replace("_", " ").title(),
-        yaxis_title="5-Fold Stratified CV ROC-AUC",
-        height=380,
-        margin=dict(l=40, r=40, t=60, b=40),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-    )
+    style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
+    fig.update_xaxes(title_text=param_col.replace("params.", "").replace("_", " ").title())
+    fig.update_yaxes(title_text="5-Fold Stratified CV ROC-AUC")
     return fig
 
 
 def generate_algorithm_comparison_box(df: pd.DataFrame) -> go.Figure:
-    """Generate box plots comparing candidate model trial performance distributions."""
-    metric_col = "metrics.cv_roc_auc" if "metrics.cv_roc_auc" in df.columns else ("ROC-AUC" if "ROC-AUC" in df.columns else None)
+    """Generate light-mode box plots comparing candidate algorithm trial ROC-AUC distributions."""
+    metric_col = (
+        "metrics.cv_roc_auc"
+        if "metrics.cv_roc_auc" in df.columns
+        else ("ROC-AUC" if "ROC-AUC" in df.columns else None)
+    )
     if df.empty or metric_col is None:
         fig = go.Figure()
         fig.update_layout(title="No trials available")
-        style_plotly_figure(fig)
-        return fig
+        return style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
 
     clean_df = df.dropna(subset=[metric_col]).copy()
-    if "tags.algorithm" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["tags.algorithm"].fillna("UNKNOWN").astype(str).str.upper()
-    elif "Model Family" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["Model Family"].astype(str).str.upper()
-    else:
-        clean_df["Algorithm"] = "UNKNOWN"
+    clean_df["Algorithm"] = _normalize_algorithm_column(clean_df, fallback_col="Model Family")
 
     fig = px.box(
         clean_df,
         x="Algorithm",
         y=metric_col,
         color="Algorithm",
-        color_discrete_map={
-            "STACKING_ENSEMBLE": "#EC4899",
-            "VOTING_ENSEMBLE": "#8B5CF6",
-            "LOGISTIC_REGRESSION": "#10B981",
-            "BAGGED_LOGISTIC": "#14B8A6",
-            "LIGHTGBM": "#3B82F6",
-            "XGBOOST": "#F59E0B",
-            "RANDOM_FOREST": "#6366F1",
-            "RANDOMFOREST": "#6366F1",
-            "MLP": "#EF4444",
-            "UNKNOWN": "#9CA3AF",
-        },
+        color_discrete_map=_ALGORITHM_COLORS,
         points="all",
         title="Candidate Algorithm Performance Distribution across Trials",
     )
 
-    style_plotly_figure(fig)
-    fig.update_layout(
-        yaxis_title="CV ROC-AUC",
-        xaxis_title="Candidate Architecture",
-        height=380,
-        showlegend=False,
-        margin=dict(l=40, r=40, t=60, b=40),
-    )
+    style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
+    fig.update_layout(showlegend=False)
+    fig.update_xaxes(title_text="Candidate Architecture")
+    fig.update_yaxes(title_text="CV ROC-AUC")
     return fig
 
 
-def render_experiment_hub_page() -> None:
-    """Render Page 5: MLflow Experiment Hub & Parameter Tuning Viewer."""
-    render_hero(
-        title="MLflow Experiment Hub & Tuning Exploration",
-        subtitle="Bayesian hyperparameter optimization trials, candidate architectures, and parameter sensitivity surfaces.",
-        badge="Model Governance",
-    )
-
-    # 1. Load MLflow Runs
+def render_mlflow_experiments_section() -> None:
+    """Render the MLflow Experiment Hub section (composable inside Model & drift ops)."""
     runs_df = load_mlflow_runs()
     if runs_df.empty:
-        st.info("ℹ️ No MLflow runs found. Run `churn train --tune` to record Bayesian hyperparameter optimization trials to the tracking store (`sqlite:///mlflow.db`).")
+        st.info(_EMPTY_MLFLOW_MESSAGE)
         return
 
-    # 2. Executive Metrics Summary
     auc_col = "metrics.cv_roc_auc"
     scored_runs = runs_df.dropna(subset=[auc_col]) if auc_col in runs_df else pd.DataFrame()
     if scored_runs.empty:
@@ -170,7 +148,7 @@ def render_experiment_hub_page() -> None:
     completed_trials = int(statuses.eq("COMPLETED").fillna(False).sum())
     pruned_trials = int(statuses.eq("PRUNED").fillna(False).sum())
     best_run = scored_runs.loc[scored_runs[auc_col].idxmax()]
-    best_auc = best_run[auc_col]
+    best_auc = float(best_run[auc_col])
     algorithm_col = "tags.algorithm"
     winning_algo = best_run.get(algorithm_col)
     winning_algo = str(winning_algo).upper() if pd.notna(winning_algo) else "Unavailable"
@@ -178,50 +156,54 @@ def render_experiment_hub_page() -> None:
     meta = load_metadata()
     prod_algo = meta.get("algorithm") or "Unavailable"
     prod_auc = meta.get("cv_auc_mean")
-    prod_auc_label = f"{prod_auc:.4f}" if prod_auc is not None else "Unavailable"
-    auc_delta = best_auc - prod_auc if prod_auc is not None else None
+    prod_auc_label = format_auc(prod_auc) if prod_auc is not None else "Unavailable"
+    auc_delta = best_auc - float(prod_auc) if prod_auc is not None else None
 
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
     with m_col1:
-        render_metric_card(
+        st.metric(
             label="Total Tracked Trials",
-            value=f"{len(runs_df)}",
-            delta=f"{completed_trials} completed",
-            delta_variant="positive",
-            subtext=f"{pruned_trials} pruned early",
+            value=format_count(len(runs_df)),
+            delta=f"{completed_trials} completed · {pruned_trials} pruned",
+            delta_color="off",
+            border=True,
+            help="Total Optuna hyperparameter Trials logged to the MLflow Experiment tracking store.",
         )
     with m_col2:
-        render_metric_card(
+        st.metric(
             label="Peak Tuning ROC-AUC",
-            value=f"{best_auc:.4f}",
-            delta=f"{auc_delta:+.4f} vs deployed" if auc_delta is not None else "Production CV unavailable",
-            delta_variant="positive" if auc_delta is not None and auc_delta > 0 else "neutral",
-            subtext="Cross-validation",
+            value=format_auc(best_auc),
+            delta=f"{auc_delta:+.3f} vs deployed" if auc_delta is not None else "Production CV unavailable",
+            delta_color="normal" if auc_delta is not None else "off",
+            border=True,
+            help="Highest 5-fold stratified cross-validation ROC-AUC observed across all Optuna Trials.",
         )
     with m_col3:
-        render_metric_card(
+        st.metric(
             label="Tuning Champion",
             value=winning_algo,
-            delta="Optimal Bayes Trial",
-            delta_variant="positive",
-            subtext=f"Run: {best_run.get('run_name', 'N/A')[:18]}",
+            delta=f"Run: {str(best_run.get('run_name', 'N/A'))[:20]}",
+            delta_color="off",
+            border=True,
+            help="Candidate architecture achieving the highest cross-validation ROC-AUC in the Experiment.",
         )
     with m_col4:
-        render_metric_card(
+        st.metric(
             label="Active Deployed Model",
-            value=prod_algo.replace("Classifier", ""),
+            value=str(prod_algo).replace("Classifier", ""),
             delta=f"CV ROC-AUC: {prod_auc_label}",
-            delta_variant="neutral",
-            subtext="Production Baseline",
+            delta_color="off",
+            border=True,
+            help="Production model artifact currently serving live churn predictions from models/model.joblib.",
         )
 
-    st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
     st.info(
-        f"🏛️ **Model Governance Status:** Active production model serving live inference is **`{prod_algo}`** (CV ROC-AUC: `{prod_auc_label}`). "
-        f"The hyperparameter optimization study tested candidate architectures and identified **`{winning_algo}`** as the highest-performing architecture (Peak ROC-AUC: `{best_auc:.4f}`)."
+        f"**Model Governance Status:** Active production model serving live inference is **`{prod_algo}`** "
+        f"(CV ROC-AUC: `{prod_auc_label}`). The optimization Experiment identified **`{winning_algo}`** "
+        f"as the top-scoring tuning candidate (Peak CV ROC-AUC: `{format_auc(best_auc)}`)."
     )
 
-    # 3. Interactive Filter Toolbar
+    # Interactive Filter Toolbar
     f_col1, f_col2, f_col3 = st.columns([1, 1, 1.2])
     with f_col1:
         algorithms = runs_df.get(algorithm_col, pd.Series(dtype=str))
@@ -240,30 +222,29 @@ def render_experiment_hub_page() -> None:
             index=0,
         )
 
-    # Apply filters
     filtered_df = runs_df.copy()
     if selected_algo != "All":
         filtered_df = filtered_df[filtered_df["tags.algorithm"] == selected_algo]
     if selected_status != "All":
         filtered_df = filtered_df[filtered_df["tags.status"] == selected_status]
 
-    # 4. Sensitivity & Distribution Charts
+    # Sensitivity & Distribution Charts (340px side-by-side)
     c_col1, c_col2 = st.columns(2)
     with c_col1:
         st.plotly_chart(
             generate_parameter_scatter(filtered_df, param_col=param_col),
             width="stretch",
-            alt="Trial ROC-AUC by the selected hyperparameter",
+            alt=f"Optuna trial CV ROC-AUC plotted against {param_col.replace('params.', '')}",
         )
     with c_col2:
         st.plotly_chart(
             generate_algorithm_comparison_box(runs_df),
             width="stretch",
-            alt="Distribution of trial ROC-AUC by candidate algorithm",
+            alt="Distribution of 5-fold CV ROC-AUC scores across candidate model algorithms",
         )
 
-    # 5. Interactive Runs Explorer Table
-    st.markdown("### 📋 Trial Optimization Log")
+    # Interactive Runs Explorer Table
+    st.subheader("Trial Optimization Log")
     display_cols = [
         c
         for c in [
@@ -295,59 +276,54 @@ def render_experiment_hub_page() -> None:
         for c in clean_table.columns
     ]
 
-    st.dataframe(clean_table, width="stretch", height=280, alt="Hyperparameter trial status, parameters and scores")
+    trial_column_config = {
+        col: st.column_config.NumberColumn(col, format="%.3f")
+        for col in ("Cv Roc Auc", "Cv Roc Auc Std", "Cv Pr Auc")
+        if col in clean_table.columns
+    }
 
-    # 6. MLOps System & Lineage Governance
-    st.markdown("### 🏛️ MLOps Governance & Reproduction Guidance")
+    st.dataframe(
+        clean_table,
+        hide_index=True,
+        width="stretch",
+        height=280,
+        column_config=trial_column_config,
+        alt="Tracked Optuna trials with algorithm, status, hyperparameters, and cross-validation scores",
+    )
+
+    # MLOps Governance Cards (native bordered containers)
+    st.subheader("MLOps Governance & Reproduction")
     g_col1, g_col2 = st.columns(2)
-
     with g_col1:
-        g1_html = (
-            '<div class="glass-card">'
-            '<div style="font-weight: 700; font-size: 1.0rem; color: #FFFFFF; margin-bottom: 0.4rem;">'
-            '🚀 Launching Local MLflow Dashboard'
-            '</div>'
-            '<div style="font-size: 0.82rem; color: #D1D5DB; line-height: 1.6;">'
-            'The pipeline tracks full artifacts, model binaries, and parameters in the standard SQLite tracking store:'
-            '<br><br>'
-            '<code style="color: #60A5FA; background: #1F2937; padding: 0.2rem 0.5rem; border-radius: 4px;">'
-            'uv run mlflow ui --port 5000 --backend-store-uri sqlite:///mlflow.db'
-            '</code>'
-            '<br><br>'
-            'Open <b>http://localhost:5000</b> to explore full run lineage, artifact downloads, and nested cross-validation runs.'
-            '</div>'
-            '</div>'
-        )
-        if hasattr(st, "html"):
-            st.html(g1_html)
-        else:
-            st.markdown(g1_html, unsafe_allow_html=True)
-
+        with st.container(border=True):
+            st.markdown("**Launching Local MLflow UI**")
+            st.caption(
+                "Inspect full run lineage, model artifacts, and nested cross-validation parameters in SQLite:"
+            )
+            st.code(
+                "uv run mlflow ui --port 5000 --backend-store-uri sqlite:///mlflow.db",
+                language="bash",
+            )
     with g_col2:
-        g2_html = (
-            '<div class="glass-card">'
-            '<div style="font-weight: 700; font-size: 1.0rem; color: #FFFFFF; margin-bottom: 0.4rem;">'
-            '⚙️ Reproducing the Bayesian Optimization Study'
-            '</div>'
-            '<div style="font-size: 0.82rem; color: #D1D5DB; line-height: 1.6;">'
-            'To initiate a fresh Optuna TPE Bayesian optimization sweep across LightGBM, XGBoost, and Random Forest:'
-            '<br><br>'
-            '<code style="color: #34D399; background: #1F2937; padding: 0.2rem 0.5rem; border-radius: 4px;">'
-            'uv run churn train --tune --n-trials 50 --cv-folds 5'
-            '</code>'
-            '<br><br>'
-            'The search employs <code>TPESampler(seed=42)</code> with <code>MedianPruner</code> to automatically terminate unpromising parameter configurations.'
-            '</div>'
-            '</div>'
-        )
-        if hasattr(st, "html"):
-            st.html(g2_html)
-        else:
-            st.markdown(g2_html, unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown("**Reproducing the Optuna Tuning Study**")
+            st.caption(
+                "Run a fresh TPE Bayesian optimization sweep with MedianPruner across candidate architectures:"
+            )
+            st.code(
+                "uv run churn train --tune --n-trials 50 --cv-folds 5",
+                language="bash",
+            )
 
 
+def render_experiment_hub_page() -> None:
+    """Render the standalone MLflow Experiment Hub page."""
+    render_page_header(
+        "MLflow experiments",
+        "Optuna hyperparameter Trials, candidate architecture distributions, and Experiment governance.",
+    )
+    render_mlflow_experiments_section()
 
 
 if __name__ == "__main__":
-    apply_custom_styles()
     render_experiment_hub_page()
