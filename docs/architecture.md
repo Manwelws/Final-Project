@@ -107,7 +107,7 @@ All 31 Python files under `src/final_project/` are organized by architectural la
 |---|---|---|
 | `final_project.dashboard` ([`dashboard/__init__.py`](../src/final_project/dashboard/__init__.py)) | Dashboard subpackage marker | `__all__` (`["app"]`) |
 | `final_project.dashboard.app` ([`dashboard/app.py`](../src/final_project/dashboard/app.py)) | Streamlit entrypoint, FastAPI health probe (`CHURN_API_URL`, default `http://127.0.0.1:8000/health`), 3-view top-navigation `st.navigation(..., position="top")` router (`Executive overview`, `Customer triage`, `Model & drift ops`) | `SRC_DIR`, `check_fastapi_health`, `main` |
-| `final_project.dashboard.state` ([`dashboard/state.py`](../src/final_project/dashboard/state.py)) | Cached Streamlit artifact/dataset/MLflow loaders, holdout cohort alignment/scoring, grounded ROI calculator, and 5-lever Counterfactual What-If engine | `ModelArtifactLoadError`, `load_clean_dataset`, `split_model_holdout`, `load_model_bundle`, `load_metadata`, `load_drift_metrics`, `load_retraining_logs`, `load_feature_psi_matrix`, `load_mlflow_runs`, `calculate_confusion_at_cutoff`, `compute_holdout_financial_impact`, `align_customer_ids`, `decode_encoded_row_to_profile`, `build_scored_holdout_cohort`, `load_scored_holdout_cohort`, `GroundedROIResult`, `compute_grounded_holdout_roi`, `WHAT_IF_LEVERS`, `SHAPShiftEntry`, `WhatIfResult`, `load_shap_explainer`, `evaluate_what_if_scenario` |
+| `final_project.dashboard.state` ([`dashboard/state.py`](../src/final_project/dashboard/state.py)) | Cached Streamlit artifact/dataset/MLflow loaders, holdout cohort alignment/scoring, grounded ROI calculator, and 5-lever Counterfactual What-If engine | `ModelArtifactLoadError`, `load_clean_dataset`, `split_model_holdout`, `load_model_bundle`, `load_metadata`, `load_drift_metrics`, `load_retraining_logs`, `load_feature_psi_matrix`, `load_mlflow_runs`, `calculate_confusion_at_cutoff`, `compute_holdout_financial_impact`, `align_customer_ids`, `decode_encoded_row_to_profile`, `build_scored_holdout_cohort`, `load_scored_holdout_cohort`, `GroundedROIResult`, `compute_grounded_holdout_roi`, `WHAT_IF_LEVERS`, `CONTRACT_OPTIONS`, `YES_NO_OPTIONS`, `PAYMENT_METHOD_OPTIONS`, `SHAPShiftEntry`, `WhatIfResult`, `load_shap_explainer`, `evaluate_what_if_scenario` |
 | `final_project.dashboard.styles` ([`dashboard/styles.py`](../src/final_project/dashboard/styles.py)) | Light-mode theme tokens (aligned with `.streamlit/config.toml`), Plotly layout defaults, native header & missing-model error helpers, and standardized formatters | `COLORS`, `RISK_BADGE_COLORS`, `RISK_HEX_COLORS`, `STATUS_BADGE_COLORS`, `CHART_HEIGHT_COMPACT`, `CHART_HEIGHT_WIDE`, `get_plotly_layout_defaults`, `style_plotly_figure`, `render_page_header`, `render_missing_model_error`, `format_currency_whole`, `format_monthly_charge`, `format_prob`, `format_pp_delta`, `format_auc`, `format_psi`, `format_count` |
 | `final_project.dashboard.pages` ([`dashboard/pages/__init__.py`](../src/final_project/dashboard/pages/__init__.py)) | Dashboard pages subpackage marker | _(package marker only)_ |
 | `final_project.dashboard.pages.kpi_overview` ([`kpi_overview.py`](../src/final_project/dashboard/pages/kpi_overview.py)) | View 1: Executive overview (holdout KPIs, contract risk concentration, grounded ROI calculator) | `generate_contract_risk_chart`, `render_kpi_overview_page` |
@@ -165,7 +165,7 @@ flowchart LR
 | `final_project.dashboard.pages.kpi_overview` | `dashboard.state`, `dashboard.styles`, `domain.cost` |
 | `final_project.dashboard.pages.model_ops` | `dashboard.pages.drift_monitor`, `dashboard.pages.experiment_hub`, `dashboard.pages.model_diagnostics`, `dashboard.styles` |
 | `final_project.dashboard.pages.model_diagnostics` | `dashboard.state`, `dashboard.styles`, `domain.cost`, `evaluation`, `models` |
-| `final_project.dashboard.pages.drift_monitor` | `dashboard.state`, `dashboard.styles`, `simulation` |
+| `final_project.dashboard.pages.drift_monitor` | `dashboard.state`, `dashboard.styles`, `domain.policies`, `simulation` |
 | `final_project.dashboard.pages.retention_triage` | `dashboard.state`, `dashboard.styles`, `domain.cost`, `domain.risk`, `explainability`, `registry`, `serving.adapter` |
 | `final_project.dashboard.pages.experiment_hub` | `dashboard.state`, `dashboard.styles` |
 | **Leaf modules** (no `final_project.*` imports) | `data`, `models`, `drift`, `domain.cost`, `domain.policies`, `domain.risk`, `dashboard.styles`, `dashboard` (`__init__`), `dashboard.pages` (`__init__`) |
@@ -220,7 +220,7 @@ Service title: `"Customer Churn Prediction API"` (`version="1.0.0"`). Reads arti
 Triggered on `push` and `pull_request` targeting `master`. Single job `test-and-build` on `ubuntu-latest` (`uv` + Python 3.14):
 1. `uv sync --frozen`
 2. `uv run ruff check .` (rules `E4`, `E7`, `E9`, `F` in `pyproject.toml`)
-3. `uv run pytest -q` (`200` hermetic tests across `25` `tests/test_*.py` files)
+3. `uv run pytest -q` (`217` hermetic tests across `25` `tests/test_*.py` files)
 4. `docker build -t churnops:ci .`
 
 ---

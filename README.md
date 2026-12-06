@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-200%2F200%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-217%2F217%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -639,7 +639,7 @@ uv run python notebooks/simulate_retraining.py
 ### 6. Run Automated Test Suite
 
 ```bash
-# Run all 200 automated tests
+# Run all 217 automated tests
 uv run pytest -q
 ```
 
@@ -736,7 +736,7 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │       ├── styles.py             # Light-mode design tokens & formatters
 │       ├── state.py              # Cached loaders, ROI & What-If engine
 │       └── pages/                # Executive overview, Customer triage, Model & drift ops
-├── tests/                        # 200 automated pytest test cases across 25 modules
+├── tests/                        # 217 automated pytest test cases across 25 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
 │   ├── presentation.md           # Slide deck & defense runbook

@@ -20,7 +20,7 @@ from final_project.dashboard.styles import (
 )
 
 _EMPTY_MLFLOW_MESSAGE = (
-    "No MLflow optimization runs logged locally yet. Run `uv run churn tune` to record Optuna trials, "
+    "No MLflow optimization runs logged locally yet. Run `uv run churn train --tune` to record Optuna trials, "
     "or use **Model benchmark** above to inspect the production champion."
 )
 
@@ -36,6 +36,15 @@ _ALGORITHM_COLORS: dict[str, str] = {
     "MLP": "#DC2626",
     "UNKNOWN": COLORS["gray"],
 }
+
+
+def _normalize_algorithm_column(df: pd.DataFrame, *, fallback_col: str) -> pd.Series:
+    """Return an uppercase algorithm label Series using tags.algorithm, fallback_col, or UNKNOWN."""
+    if "tags.algorithm" in df.columns:
+        return df["tags.algorithm"].fillna("UNKNOWN").astype(str).str.upper()
+    if fallback_col in df.columns:
+        return df[fallback_col].fillna("UNKNOWN").astype(str).str.upper()
+    return pd.Series("UNKNOWN", index=df.index, dtype="object")
 
 
 def generate_parameter_scatter(
@@ -55,12 +64,7 @@ def generate_parameter_scatter(
         fig.update_layout(title="No trials available for selected parameter")
         return style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
 
-    if "tags.algorithm" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["tags.algorithm"].fillna("UNKNOWN").astype(str).str.upper()
-    elif "model_family" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["model_family"].astype(str).str.upper()
-    else:
-        clean_df["Algorithm"] = "UNKNOWN"
+    clean_df["Algorithm"] = _normalize_algorithm_column(clean_df, fallback_col="model_family")
 
     if "tags.status" in clean_df.columns:
         clean_df["Status"] = clean_df["tags.status"].fillna("COMPLETED").astype(str)
@@ -108,12 +112,7 @@ def generate_algorithm_comparison_box(df: pd.DataFrame) -> go.Figure:
         return style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
 
     clean_df = df.dropna(subset=[metric_col]).copy()
-    if "tags.algorithm" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["tags.algorithm"].fillna("UNKNOWN").astype(str).str.upper()
-    elif "Model Family" in clean_df.columns:
-        clean_df["Algorithm"] = clean_df["Model Family"].astype(str).str.upper()
-    else:
-        clean_df["Algorithm"] = "UNKNOWN"
+    clean_df["Algorithm"] = _normalize_algorithm_column(clean_df, fallback_col="Model Family")
 
     fig = px.box(
         clean_df,
@@ -277,11 +276,18 @@ def render_mlflow_experiments_section() -> None:
         for c in clean_table.columns
     ]
 
+    trial_column_config = {
+        col: st.column_config.NumberColumn(col, format="%.3f")
+        for col in ("Cv Roc Auc", "Cv Roc Auc Std", "Cv Pr Auc")
+        if col in clean_table.columns
+    }
+
     st.dataframe(
         clean_table,
         hide_index=True,
         width="stretch",
         height=280,
+        column_config=trial_column_config,
         alt="Tracked Optuna trials with algorithm, status, hyperparameters, and cross-validation scores",
     )
 
@@ -305,7 +311,7 @@ def render_mlflow_experiments_section() -> None:
                 "Run a fresh TPE Bayesian optimization sweep with MedianPruner across candidate architectures:"
             )
             st.code(
-                "uv run churn tune --n-trials 50 --cv-folds 5",
+                "uv run churn train --tune --n-trials 50 --cv-folds 5",
                 language="bash",
             )
 

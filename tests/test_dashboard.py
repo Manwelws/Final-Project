@@ -92,6 +92,8 @@ def test_styles_and_theme_tokens() -> None:
     assert theme["baseFontSize"] == 15
     assert theme["showWidgetBorder"] is True
     assert theme["linkUnderline"] is False
+    assert "showSidebarBorder" not in theme
+    assert "sidebar" not in theme
 
     # 5. Standardized number formatters
     assert format_currency_whole(12340.4) == "$12,340"
@@ -464,7 +466,8 @@ def test_candidate_benchmarks_table_uses_the_loaded_dataset(tmp_path) -> None:
     assert "LightGBM" in df["Model"].values
     assert "Random Forest" in df["Model"].values
     assert "XGBoost" in df["Model"].values
-    assert (df["CV ROC-AUC"] == "1.0000 ± 0.0000").all()
+    assert (df["CV ROC-AUC"] == "1.000 ± 0.000").all()
+    assert (df["CV PR-AUC"] == "1.000 ± 0.000").all()
 
 
 def test_diagnostic_curve_generators() -> None:
@@ -1343,7 +1346,7 @@ def test_experiment_hub_empty_mlflow_shows_clean_info(tmp_path, monkeypatch) -> 
 
     assert not app.exception
     expected_msg = (
-        "No MLflow optimization runs logged locally yet. Run `uv run churn tune` to record Optuna trials, "
+        "No MLflow optimization runs logged locally yet. Run `uv run churn train --tune` to record Optuna trials, "
         "or use **Model benchmark** above to inspect the production champion."
     )
     assert any(msg.value == expected_msg for msg in app.info)
@@ -1400,6 +1403,10 @@ def test_experiment_hub_renders_native_metrics_when_runs_exist(monkeypatch) -> N
         "Active Deployed Model",
     ]
     assert not app.get("html")
+    assert any(
+        "uv run churn train --tune --n-trials 50 --cv-folds 5" in block.value
+        for block in app.code
+    )
 
 
 def test_align_customer_ids_fallback_and_excel_alignment(tmp_path) -> None:
@@ -2112,7 +2119,7 @@ def test_model_ops_page_segmented_control_switching(
     app.session_state["model_ops_section"] = "MLflow experiments"
     app.run(timeout=10)
     assert not app.exception
-    assert any("uv run churn tune" in msg.value for msg in app.info)
+    assert any("uv run churn train --tune" in msg.value for msg in app.info)
 
 
 def test_dashboard_source_guardrails_no_legacy_css_or_banned_terms() -> None:
@@ -2203,5 +2210,142 @@ def test_dashboard_charts_and_dataframes_require_non_empty_alt() -> None:
 
     assert checked_calls >= 10, f"Expected >= 10 chart/dataframe calls, found {checked_calls}"
     assert not violations, "Dashboard accessibility alt= violations:\n" + "\n".join(violations)
+
+
+def test_drift_monitor_uses_drift_policy_threshold(monkeypatch) -> None:
+    """Verify drift_monitor delegates PSI alert classification to DriftPolicy().psi_threshold_alert."""
+    from final_project.dashboard.pages import drift_monitor
+    from final_project.domain.policies import DriftPolicy
+
+    # Raise alert threshold to 0.50 via monkeypatch on DriftPolicy in drift_monitor
+    monkeypatch.setattr(
+        drift_monitor,
+        "DriftPolicy",
+        lambda: DriftPolicy(psi_threshold_warning=0.10, psi_threshold_alert=0.50),
+    )
+
+    below_custom = pd.DataFrame([{"week": 5, "psi_max": 0.30, "retrained": False}])
+    above_custom = pd.DataFrame([{"week": 6, "psi_max": 0.55, "retrained": False}])
+
+    label_below, _ = drift_monitor._resolve_status_badge(below_custom)
+    label_above, _ = drift_monitor._resolve_status_badge(above_custom)
+    assert label_below == "Stable"
+    assert label_above == "PSI Alert"
+
+
+def test_canonical_lever_options_exported_from_state_and_deduplicated() -> None:
+    """Verify canonical lever option tuples live in state.py and are shared without local duplicates."""
+    from final_project.dashboard import state as dashboard_state
+    from final_project.dashboard.pages import kpi_overview, retention_triage
+
+    assert dashboard_state.CONTRACT_OPTIONS == ("Month-to-month", "One year", "Two year")
+    assert dashboard_state.YES_NO_OPTIONS == ("No", "Yes")
+    assert dashboard_state.PAYMENT_METHOD_OPTIONS == (
+        "Electronic check",
+        "Mailed check",
+        "Bank transfer (automatic)",
+        "Credit card (automatic)",
+    )
+    assert not hasattr(kpi_overview, "_CONTRACT_ORDER")
+    assert not hasattr(retention_triage, "_CONTRACT_OPTIONS")
+    assert not hasattr(retention_triage, "_YES_NO_OPTIONS")
+    assert not hasattr(retention_triage, "_PAYMENT_METHOD_OPTIONS")
+
+
+def test_experiment_hub_normalize_algorithm_column_helper() -> None:
+    """Verify _normalize_algorithm_column handles primary, fallback, missing, and null values."""
+    from final_project.dashboard.pages.experiment_hub import _normalize_algorithm_column
+
+    df_primary = pd.DataFrame({"tags.algorithm": ["lightgbm", None, "xgboost"]})
+    assert _normalize_algorithm_column(df_primary, fallback_col="model_family").tolist() == [
+        "LIGHTGBM",
+        "UNKNOWN",
+        "XGBOOST",
+    ]
+
+    df_fallback = pd.DataFrame({"Model Family": ["RandomForest", "mlp"]})
+    assert _normalize_algorithm_column(df_fallback, fallback_col="Model Family").tolist() == [
+        "RANDOMFOREST",
+        "MLP",
+    ]
+
+    df_missing = pd.DataFrame({"other": [1, 2]})
+    assert _normalize_algorithm_column(df_missing, fallback_col="model_family").tolist() == [
+        "UNKNOWN",
+        "UNKNOWN",
+    ]
+
+
+def test_audit_and_trial_tables_apply_standard_number_column_config(monkeypatch) -> None:
+    """Verify Weekly Audit Log and Trial Optimization Log pass 2-decimal PSI and 3-decimal AUC column_config."""
+    import streamlit as st
+    from final_project.dashboard.pages import drift_monitor, experiment_hub
+
+    captured_configs: list[dict[str, object]] = []
+    real_dataframe = st.dataframe
+
+    def spy_dataframe(*args, **kwargs):
+        if kwargs.get("column_config") is not None:
+            captured_configs.append(kwargs["column_config"])
+        return real_dataframe(*args, **kwargs)
+
+    # 1. Drift monitor Weekly Audit Log
+    sample_drift = pd.DataFrame(
+        [
+            {
+                "week": 1,
+                "n_labeled": 200,
+                "psi_mean": 0.0412,
+                "psi_max": 0.0912,
+                "psi_status": "Stable",
+                "never_retrain_auc_live": 0.8412,
+                "retrain_model_auc_recent": 0.8412,
+                "retrained": False,
+                "trigger_reason": "monitoring",
+            }
+        ]
+    )
+    monkeypatch.setattr(drift_monitor, "load_drift_metrics", lambda *a, **kw: sample_drift)
+    monkeypatch.setattr(drift_monitor, "load_feature_psi_matrix", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(drift_monitor, "load_retraining_logs", lambda *a, **kw: {})
+    monkeypatch.setattr(drift_monitor.st, "dataframe", spy_dataframe)
+    drift_monitor.render_drift_section()
+
+    assert len(captured_configs) == 1
+    audit_cfg = captured_configs[0]
+    assert audit_cfg["Mean PSI"]["type_config"]["format"] == "%.2f"
+    assert audit_cfg["Max PSI"]["type_config"]["format"] == "%.2f"
+    assert audit_cfg["Never-Retrain Live AUC"]["type_config"]["format"] == "%.3f"
+    assert audit_cfg["Retrained Live AUC"]["type_config"]["format"] == "%.3f"
+
+    # 2. Experiment hub Trial Optimization Log
+    captured_configs.clear()
+    sample_runs = pd.DataFrame(
+        [
+            {
+                "run_id": "r1",
+                "run_name": "trial_001_lgb",
+                "tags.algorithm": "lightgbm",
+                "tags.status": "COMPLETED",
+                "metrics.cv_roc_auc": 0.8542,
+                "metrics.cv_roc_auc_std": 0.0112,
+                "metrics.cv_pr_auc": 0.6729,
+                "params.learning_rate": 0.05,
+            }
+        ]
+    )
+    monkeypatch.setattr(experiment_hub, "load_mlflow_runs", lambda *a, **kw: sample_runs)
+    monkeypatch.setattr(experiment_hub, "load_metadata", lambda *a, **kw: {"algorithm": "RF", "cv_auc_mean": 0.848})
+    monkeypatch.setattr(experiment_hub.st, "dataframe", spy_dataframe)
+    experiment_hub.render_mlflow_experiments_section()
+
+    assert len(captured_configs) == 1
+    trial_cfg = captured_configs[0]
+    assert trial_cfg["Cv Roc Auc"]["type_config"]["format"] == "%.3f"
+    assert trial_cfg["Cv Roc Auc Std"]["type_config"]["format"] == "%.3f"
+    assert trial_cfg["Cv Pr Auc"]["type_config"]["format"] == "%.3f"
+
+
+
 
 
