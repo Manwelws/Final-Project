@@ -219,3 +219,19 @@ class HealthResponse(BaseModel):
             data["algorithm"] = algo
             data["model_algorithm"] = algo
         return data
+
+
+from final_project.copilot.schemas import (  # noqa: E402
+    ChatContext as ChatContext,
+    ChatMessage as ChatMessage,
+    ChatRequest as ChatRequest,
+    ChatResponse as ChatResponse,
+    ProviderAttempt as ProviderAttempt,
+    ProviderOverride as ProviderOverride,
+    ProviderUsed as ProviderUsed,
+    StructuredPayload as StructuredPayload,
+    StructuredShapDrivers as StructuredShapDrivers,
+    StructuredTable as StructuredTable,
+    StructuredWhatIfDelta as StructuredWhatIfDelta,
+    ToolCallTrace as ToolCallTrace,
+)

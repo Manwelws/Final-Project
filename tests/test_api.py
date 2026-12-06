@@ -42,12 +42,15 @@ def client(synthetic_model_bundle_dir, monkeypatch):
     bundle = ModelBundle.load(model_dir=synthetic_model_bundle_dir)
     app.state.bundle = bundle
     app.state.explainer = None
+    app.state.copilot_service = None
     with TestClient(app) as test_client:
         app.state.bundle = bundle
         app.state.explainer = None
+        app.state.copilot_service = None
         yield test_client
     app.state.bundle = None
     app.state.explainer = None
+    app.state.copilot_service = None
 
 
 def test_health_endpoint_contract(client):
@@ -434,3 +437,321 @@ def test_predict_docstring_and_openapi_reference_dynamic_threshold(client):
     predict_desc = openapi_resp.json()["paths"]["/predict"]["post"]["description"]
     assert "0.12" not in predict_desc
     assert "metadata.optimal_threshold" in predict_desc
+
+
+class _FakeChatProvider:
+    """Hermetic in-memory LLMProvider stub for POST /chat API tests."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        configured: bool = True,
+        responses: list[object] | None = None,
+    ) -> None:
+        self.name = name
+        self._configured = configured
+        self._responses = list(responses or [])
+        self.calls: list[dict[str, object]] = []
+
+    def is_configured(self) -> bool:
+        return self._configured
+
+    def complete_turn(self, system_prompt, messages, timeout_seconds):
+        self.calls.append(
+            {
+                "system_prompt": system_prompt,
+                "messages": list(messages),
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+        if not self._responses:
+            from final_project.copilot.providers import ProviderTurnResult
+
+            return ProviderTurnResult(text="Done.", tool_calls=[])
+        nxt = self._responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+
+def _build_api_copilot_service(bundle: ModelBundle, providers: list[object]):
+    """Build a hermetic CopilotService backed by the synthetic bundle and a small holdout cohort."""
+    import pandas as pd
+
+    from final_project.analytics import build_scored_holdout_cohort
+    from final_project.copilot.service import CopilotService
+    from final_project.copilot.tools import CopilotToolbox
+
+    profiles = [
+        make_full_raw_profile(
+            Contract="Month-to-month",
+            **{"Tenure Months": 2.0, "Monthly Charges": 98.0, "Total Charges": 196.0},
+        ),
+        make_full_raw_profile(
+            Contract="Two year",
+            **{"Tenure Months": 64.0, "Monthly Charges": 24.0, "Total Charges": 1536.0},
+        ),
+    ]
+    X_holdout = pd.concat(
+        [encode_raw_profile(CustomerProfileRaw.model_validate(p)) for p in profiles],
+        ignore_index=True,
+    )
+    y_holdout = pd.Series([1, 0], name="Churn Value")
+    cohort_df = build_scored_holdout_cohort(
+        bundle, X_holdout, y_holdout, raw_excel_path="nonexistent_raw.xlsx"
+    )
+    toolbox = CopilotToolbox(
+        bundle=bundle,
+        cohort_df=cohort_df,
+        X_test=X_holdout,
+        y_test=y_holdout,
+    )
+    return CopilotService(toolbox=toolbox, providers=providers), cohort_df
+
+
+def test_serving_schemas_reexport_copilot_chat_models():
+    import final_project.copilot.schemas as copilot_schemas
+    import final_project.serving.schemas as serving_schemas
+
+    expected = [
+        "ChatMessage",
+        "ChatContext",
+        "ProviderOverride",
+        "ProviderUsed",
+        "ProviderAttempt",
+        "ToolCallTrace",
+        "StructuredTable",
+        "StructuredShapDrivers",
+        "StructuredWhatIfDelta",
+        "StructuredPayload",
+        "ChatRequest",
+        "ChatResponse",
+    ]
+    for name in expected:
+        assert getattr(serving_schemas, name) is getattr(copilot_schemas, name)
+
+
+def test_chat_tool_calling_end_to_end_with_fake_provider(client):
+    from final_project.copilot.providers import LLMToolCall, ProviderTurnResult
+
+    provider = _FakeChatProvider(
+        "gemini",
+        responses=[
+            ProviderTurnResult(
+                text=None,
+                tool_calls=[
+                    LLMToolCall(id="call-1", name="list_high_risk_customers", args={"limit": 5}),
+                    LLMToolCall(id="call-2", name="lookup_customer", args={"customer_id": "HOLDOUT-0001"}),
+                ],
+            ),
+            ProviderTurnResult(
+                text="HOLDOUT-0001 is the top priority retention account.",
+                tool_calls=[],
+            ),
+        ],
+    )
+    service, _ = _build_api_copilot_service(app.state.bundle, [provider])
+    app.state.copilot_service = service
+
+    resp = client.post("/chat", json={"message": "Who is our highest-risk customer?"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["provider_used"] == "gemini"
+    assert data["reply_markdown"] == "HOLDOUT-0001 is the top priority retention account."
+    assert [tc["name"] for tc in data["tool_calls"]] == [
+        "list_high_risk_customers",
+        "lookup_customer",
+    ]
+    assert data["fallback_chain_tried"] == [{"provider": "gemini", "status": "ok", "detail": None}]
+    assert data["structured_payload"]["table"] is not None
+    assert data["structured_payload"]["risk_tier"] in {"Low", "Medium", "High"}
+
+
+def test_chat_history_truncation_context_and_provider_override(client):
+    from final_project.copilot.providers import ProviderTurnResult
+
+    gemini = _FakeChatProvider(
+        "gemini",
+        responses=[ProviderTurnResult(text="From gemini.", tool_calls=[])],
+    )
+    groq = _FakeChatProvider(
+        "groq",
+        responses=[ProviderTurnResult(text="From groq.", tool_calls=[])],
+    )
+    service, _ = _build_api_copilot_service(app.state.bundle, [gemini, groq])
+    app.state.copilot_service = service
+
+    # 12 history turns -> should pass only last 8 turns + 1 current message = 9 messages
+    history = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"Turn {i}"}
+        for i in range(12)
+    ]
+    payload = {
+        "message": "Evaluate retention levers for this customer.",
+        "history": history,
+        "context": {
+            "active_page": "Customer triage",
+            "selected_customer_id": "HOLDOUT-0001",
+        },
+        "provider_override": "groq",
+    }
+    resp = client.post("/chat", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["provider_used"] == "groq"
+    assert data["reply_markdown"] == "From groq."
+    assert len(gemini.calls) == 0
+    assert len(groq.calls) == 1
+
+    sent_messages = groq.calls[0]["messages"]
+    assert isinstance(sent_messages, list)
+    assert len(sent_messages) == 9
+    assert sent_messages[0]["content"] == "Turn 4"
+    assert sent_messages[7]["content"] == "Turn 11"
+    assert "active_page=Customer triage" in sent_messages[-1]["content"]
+    assert "selected_customer_id=HOLDOUT-0001" in sent_messages[-1]["content"]
+    assert "Evaluate retention levers for this customer." in sent_messages[-1]["content"]
+
+
+def test_chat_fail_fast_failover_zero_retries(client):
+    from final_project.copilot.providers import (
+        ProviderTimeoutError,
+        ProviderTurnResult,
+        ProviderUnavailableError,
+    )
+
+    gemini = _FakeChatProvider("gemini", responses=[ProviderTimeoutError("gemini timed out")])
+    openrouter = _FakeChatProvider("openrouter", responses=[ProviderUnavailableError("429 rate limited")])
+    groq = _FakeChatProvider("groq", responses=[ProviderTurnResult(text="Groq failover reply.", tool_calls=[])])
+
+    service, _ = _build_api_copilot_service(app.state.bundle, [gemini, openrouter, groq])
+    app.state.copilot_service = service
+
+    resp = client.post("/chat", json={"message": "Summarize churn drift."})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["provider_used"] == "groq"
+    assert data["reply_markdown"] == "Groq failover reply."
+    # Zero retries: each provider was called exactly once
+    assert len(gemini.calls) == 1
+    assert len(openrouter.calls) == 1
+    assert len(groq.calls) == 1
+    assert [a["provider"] for a in data["fallback_chain_tried"]] == ["gemini", "openrouter", "groq"]
+    assert [a["status"] for a in data["fallback_chain_tried"]] == ["timeout", "error", "ok"]
+
+
+def test_chat_honest_unavailable_200_when_all_providers_fail_or_missing_keys(client):
+    from final_project.copilot.providers import ProviderTimeoutError, ProviderUnavailableError
+
+    # 1. All providers fail -> HTTP 200 with provider_used="unavailable" (never 500)
+    failing_providers = [
+        _FakeChatProvider("gemini", responses=[ProviderTimeoutError("timeout")]),
+        _FakeChatProvider("openrouter", responses=[ProviderUnavailableError("503 down")]),
+        _FakeChatProvider("groq", responses=[ProviderUnavailableError("429 quota")]),
+    ]
+    service_fail, _ = _build_api_copilot_service(app.state.bundle, failing_providers)
+    app.state.copilot_service = service_fail
+
+    resp_fail = client.post("/chat", json={"message": "Check drift status."})
+    assert resp_fail.status_code == 200
+    data_fail = resp_fail.json()
+    assert data_fail["provider_used"] == "unavailable"
+    assert data_fail["tool_calls"] == []
+    assert [a["status"] for a in data_fail["fallback_chain_tried"]] == ["timeout", "error", "error"]
+    assert "unavailable" in data_fail["reply_markdown"].lower()
+
+    # 2. All providers missing keys -> HTTP 200 with provider_used="unavailable"
+    unconfigured_providers = [
+        _FakeChatProvider("gemini", configured=False),
+        _FakeChatProvider("openrouter", configured=False),
+        _FakeChatProvider("groq", configured=False),
+    ]
+    service_missing, _ = _build_api_copilot_service(app.state.bundle, unconfigured_providers)
+    app.state.copilot_service = service_missing
+
+    resp_missing = client.post("/chat", json={"message": "Check drift status."})
+    assert resp_missing.status_code == 200
+    data_missing = resp_missing.json()
+    assert data_missing["provider_used"] == "unavailable"
+    assert [a["status"] for a in data_missing["fallback_chain_tried"]] == [
+        "skipped_missing_key",
+        "skipped_missing_key",
+        "skipped_missing_key",
+    ]
+    assert "GEMINI_API_KEY" in data_missing["reply_markdown"]
+
+
+@pytest.mark.parametrize(
+    "invalid_payload",
+    [
+        {"message": ""},
+        {"message": "   \n\t  "},
+        {"message": "Valid question", "context": {"active_page": "Invalid page"}},
+        {"message": "Valid question", "provider_override": "openai"},
+    ],
+)
+def test_chat_invalid_input_returns_422(client, invalid_payload):
+    resp = client.post("/chat", json=invalid_payload)
+    assert resp.status_code == 422
+
+
+def test_chat_returns_503_when_model_bundle_unloaded(client, monkeypatch, tmp_path):
+    empty_models_dir = tmp_path / "empty_models"
+    empty_models_dir.mkdir()
+    monkeypatch.setenv("CHURN_MODELS_DIR", str(empty_models_dir))
+    app.state.bundle = None
+    app.state.copilot_service = None
+
+    resp = client.post("/chat", json={"message": "Summarize portfolio."})
+    assert resp.status_code == 503
+    assert "Model artifact unavailable" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        FileNotFoundError("X_features.csv not found"),
+        ValueError("Corrupted holdout dataset"),
+        KeyError("Missing Churn Value column"),
+    ],
+)
+def test_chat_returns_503_when_lazy_copilot_dataset_init_fails(client, monkeypatch, exc):
+    def _raise_data_error(*args, **kwargs):
+        raise exc
+
+    app.state.copilot_service = None
+    monkeypatch.setattr("final_project.serving.api.load_features_and_target", _raise_data_error)
+
+    resp = client.post("/chat", json={"message": "Summarize portfolio."})
+    assert resp.status_code == 503
+    assert "Copilot service unavailable" in resp.json()["detail"]
+
+
+def test_chat_lazy_get_copilot_service_caches_and_reuses_bundle_and_explainer(
+    client, synthetic_data_paths, synthetic_simulation_artifacts, monkeypatch
+):
+    _, _, processed_dir = synthetic_data_paths
+    drift_csv, _ = synthetic_simulation_artifacts
+    monkeypatch.setenv("CHURN_DATA_DIR", str(processed_dir))
+    monkeypatch.setenv("CHURN_RAW_EXCEL", str(processed_dir / "nonexistent_raw.xlsx"))
+    monkeypatch.setenv("CHURN_DRIFT_CSV", str(drift_csv))
+    # Ensure no live API keys are picked up so chat returns honest unavailable 200
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    app.state.copilot_service = None
+    assert app.state.copilot_service is None
+
+    resp1 = client.post("/chat", json={"message": "Check drift status."})
+    assert resp1.status_code == 200
+    assert resp1.json()["provider_used"] == "unavailable"
+    cached_service = app.state.copilot_service
+    assert cached_service is not None
+    assert app.state.explainer is not None
+
+    # Second call reuses the cached CopilotService instance
+    resp2 = client.post("/chat", json={"message": "Check drift status again."})
+    assert resp2.status_code == 200
+    assert app.state.copilot_service is cached_service
