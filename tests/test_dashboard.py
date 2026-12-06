@@ -270,18 +270,20 @@ def test_compute_holdout_financial_impact(synthetic_model_bundle_dir, synthetic_
 def test_kpi_overview_uses_observed_segments_and_holdout_size(
     tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
 ) -> None:
+    from pathlib import Path
     from streamlit.testing.v1 import AppTest
-    from final_project.dashboard.state import load_clean_dataset, load_model_bundle
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_metadata,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+    )
 
     monkeypatch.chdir(tmp_path)
-    _, _, processed_dir = synthetic_data_paths
-    cohort_path = processed_dir / "Telco_customer_churn_cleaned.csv"
-    cohort = pd.read_csv(cohort_path)
-    cohort["Contract_Month-to-month"] = cohort["Churn Value"]
-    cohort["Contract_Two year"] = 0
-    cohort.to_csv(cohort_path, index=False)
     load_clean_dataset.clear()
     load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
 
     app = AppTest.from_string(
         "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
@@ -289,11 +291,56 @@ def test_kpi_overview_uses_observed_segments_and_holdout_size(
     ).run(timeout=10)
 
     assert not app.exception
-    assert any("N=20" in caption.value for caption in app.caption)
-    assert any(
-        "Month-to-month: 100.0%" in block.value and "Two-year: unavailable" in block.value
-        for block in app.markdown
-    )
+    assert any("Executive overview" in title.value for title in app.title)
+    assert any("20" in caption.value for caption in app.caption)
+
+    metric_labels = [m.label for m in app.metric]
+    for expected_label in (
+        "Projected cost savings",
+        "High-risk accounts",
+        "Medium-risk accounts",
+        "Model accuracy (ROC-AUC)",
+    ):
+        assert expected_label in metric_labels
+
+    # Verify ROC-AUC metric is formatted to 3 decimal places
+    auc_metric = next(m for m in app.metric if m.label == "Model accuracy (ROC-AUC)")
+    assert len(auc_metric.value.split(".")) == 2 and len(auc_metric.value.split(".")[1]) == 3
+
+    # Verify contract concentration section heading & dynamic takeaway
+    assert any("Where churn risk concentrates" in s.value for s in app.subheader)
+    assert any("Month-to-month" in c.value for c in app.caption)
+
+    # Verify zero legacy CSS/HTML and zero banned GLOSSARY _Avoid_ terms in kpi_overview.py
+    source_text = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "final_project"
+        / "dashboard"
+        / "pages"
+        / "kpi_overview.py"
+    ).read_text(encoding="utf-8")
+    source_lower = source_text.lower()
+    for forbidden in (
+        "unsafe_allow_html",
+        "st.html",
+        "render_hero",
+        "render_metric_card",
+        "apply_custom_styles",
+        "cust-1001",
+        "lost customer",
+        "attrition",
+        "turnover",
+        "cancellation",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+        "log-odds",
+    ):
+        assert forbidden not in source_lower, f"Forbidden token found in kpi_overview.py: {forbidden}"
 
 
 
@@ -326,6 +373,7 @@ def test_dashboard_reuses_the_trained_holdout_membership(
     import json
 
     from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_scored_holdout_cohort
     from final_project.data import load_and_split_data
     from final_project.registry import ModelBundle
 
@@ -337,6 +385,7 @@ def test_dashboard_reuses_the_trained_holdout_membership(
     metadata.update(test_samples=len(trained_split.X_test), random_state=17)
     meta_path.write_text(json.dumps(metadata))
     load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
 
     evaluated_rows = []
     predict_proba = ModelBundle.predict_proba
@@ -1131,6 +1180,164 @@ def test_evaluate_what_if_real_canonical_hero_4873_ilolj() -> None:
     assert len(step3.top_shap_shifts) == 3
 
 
+def test_generate_contract_risk_chart() -> None:
+    """Verify light-mode stacked Contract x Operational Risk Tier chart counts, colors, and layout."""
+    from final_project.dashboard.pages.kpi_overview import generate_contract_risk_chart
+
+    cohort_df = pd.DataFrame(
+        [
+            {"contract": "Month-to-month", "risk_tier": "High"},
+            {"contract": "Month-to-month", "risk_tier": "High"},
+            {"contract": "Month-to-month", "risk_tier": "Medium"},
+            {"contract": "One year", "risk_tier": "Medium"},
+            {"contract": "One year", "risk_tier": "Low"},
+            {"contract": "Two year", "risk_tier": "Low"},
+            {"contract": "Two year", "risk_tier": "Low"},
+        ]
+    )
+
+    fig = generate_contract_risk_chart(cohort_df)
+    assert fig.layout.barmode == "stack"
+    assert fig.layout.height == CHART_HEIGHT_COMPACT
+    assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
+    assert fig.layout.plot_bgcolor == "rgba(0,0,0,0)"
+
+    traces_by_name = {trace.name: trace for trace in fig.data}
+    assert set(traces_by_name) == {"High risk", "Medium risk", "Low risk"}
+    assert traces_by_name["High risk"].marker.color == RISK_HEX_COLORS["High"]
+    assert traces_by_name["Medium risk"].marker.color == RISK_HEX_COLORS["Medium"]
+    assert traces_by_name["Low risk"].marker.color == RISK_HEX_COLORS["Low"]
+
+    assert list(traces_by_name["High risk"].x) == ["Month-to-month", "One year", "Two year"]
+    assert list(traces_by_name["High risk"].y) == [2, 0, 0]
+    assert list(traces_by_name["Medium risk"].y) == [1, 1, 0]
+    assert list(traces_by_name["Low risk"].y) == [0, 1, 2]
+    assert "%{y" in (traces_by_name["High risk"].hovertemplate or "")
+
+    empty_fig = generate_contract_risk_chart(pd.DataFrame(columns=["contract", "risk_tier"]))
+    assert empty_fig.layout.height == CHART_HEIGHT_COMPACT
+    assert len(empty_fig.data) == 0
 
 
+def test_kpi_overview_grounded_roi_modes_basis_and_scaling(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify grounded ROI calculator modes, value basis, Top-K slider, and full-base scaling."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        compute_grounded_holdout_roi,
+        load_clean_dataset,
+        load_metadata,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
+
+    cohort_df, _, _, _ = load_scored_holdout_cohort()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
+        "render_kpi_overview_page()"
+    ).run(timeout=10)
+    assert not app.exception
+
+    def metric_by_label(label: str) -> str:
+        return next(m.value for m in app.metric if m.label == label)
+
+    # 1. Default state: High only, Annualized Revenue, 35% save rate, $20 cost, unscaled
+    expected_high = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="high_only",
+        save_rate=0.35,
+        offer_cost=20.0,
+        value_basis="annualized_revenue",
+        scale_full_base=False,
+    )
+    assert metric_by_label("Net Value Protected") == format_currency_whole(
+        expected_high.net_value_protected
+    )
+    assert metric_by_label("Targeted accounts") == format_count(expected_high.targeted_count)
+    assert metric_by_label("Campaign Cost") == format_currency_whole(expected_high.campaign_cost)
+    assert not any("Holdout extrapolation" in c.value for c in app.caption)
+
+    # 2. Switch to High + Medium and CLTV basis
+    app.segmented_control(key="exec_roi_targeting_mode").set_value("High + Medium")
+    app.segmented_control(key="exec_roi_basis").set_value("CLTV")
+    app.run(timeout=10)
+    assert not app.exception
+
+    expected_hm_cltv = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="high_and_medium",
+        save_rate=0.35,
+        offer_cost=20.0,
+        value_basis="cltv",
+        scale_full_base=False,
+    )
+    assert metric_by_label("Net Value Protected") == format_currency_whole(
+        expected_hm_cltv.net_value_protected
+    )
+    assert metric_by_label("Targeted accounts") == format_count(expected_hm_cltv.targeted_count)
+
+    # 3. Switch to Top-K capacity, set Top-K=5, enable Scale x5.0 full base
+    app.segmented_control(key="exec_roi_targeting_mode").set_value("Top-K capacity")
+    app.run(timeout=10)
+    assert not app.exception
+
+    app.slider(key="exec_roi_top_k").set_value(5)
+    app.toggle(key="exec_roi_scale_full_base").set_value(True)
+    app.run(timeout=10)
+    assert not app.exception
+
+    expected_topk_scaled = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="top_k",
+        top_k=5,
+        save_rate=0.35,
+        offer_cost=20.0,
+        value_basis="cltv",
+        scale_full_base=True,
+    )
+    assert metric_by_label("Targeted accounts") == format_count(expected_topk_scaled.targeted_count)
+    assert metric_by_label("Campaign Cost") == format_currency_whole(
+        expected_topk_scaled.campaign_cost
+    )
+    assert metric_by_label("Net Value Protected") == format_currency_whole(
+        expected_topk_scaled.net_value_protected
+    )
+    assert any("Holdout extrapolation" in c.value and "7,043" in c.value for c in app.caption)
+
+
+def test_kpi_overview_missing_model_shows_error_recovery(
+    tmp_path, monkeypatch, synthetic_data_paths
+) -> None:
+    """Verify Executive overview renders st.error recovery banner when model artifact is missing."""
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import (
+        load_clean_dataset,
+        load_metadata,
+        load_model_bundle,
+        load_scored_holdout_cohort,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+    load_scored_holdout_cohort.clear()
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.kpi_overview import render_kpi_overview_page\n"
+        "render_kpi_overview_page()"
+    ).run(timeout=10)
+
+    assert not app.exception
+    assert len(app.error) == 1
+    assert "uv run churn train" in app.error[0].value
+    assert len(app.metric) == 0
 
