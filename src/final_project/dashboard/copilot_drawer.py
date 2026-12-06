@@ -289,6 +289,7 @@ def _render_assistant_message(response: ChatResponse) -> None:
             f"Tools used ({len(response.tool_calls)})",
             state="complete",
             expanded=False,
+            type="compact",
         ):
             for trace in response.tool_calls:
                 args_str = json.dumps(trace.args, sort_keys=True)
@@ -430,28 +431,52 @@ def render_copilot_drawer_body(
             st.markdown(user_text)
 
         with st.chat_message("assistant"):
-            with st.status("Querying ChurnOps tools…", state="running") as run_status:
-                if dispatch_fn is not None:
-                    response = dispatch_fn(request)
-                else:
-                    api_url = get_api_base_url()
-                    use_api = probe_api_connected(api_url)
-                    response = dispatch_copilot_turn(
-                        request,
-                        use_api=use_api,
-                        api_url=api_url,
+            response: ChatResponse | None = None
+            with st.status(
+                ":shimmer[Querying ChurnOps tools…]",
+                state="running",
+                type="compact",
+            ) as run_status:
+                try:
+                    if dispatch_fn is not None:
+                        response = dispatch_fn(request)
+                    else:
+                        api_url = get_api_base_url()
+                        use_api = probe_api_connected(api_url)
+                        response = dispatch_copilot_turn(
+                            request,
+                            use_api=use_api,
+                            api_url=api_url,
+                        )
+                except Exception as exc:
+                    logger.exception("Copilot request failed unexpectedly: %s", exc)
+                    run_status.update(
+                        label="Copilot request failed",
+                        state="error",
+                        expanded=False,
                     )
-                run_status.update(label="Analysis complete", state="complete", expanded=False)
-            _render_assistant_message(response)
+                    st.error(
+                        "Unable to complete this Copilot request right now. Please try again shortly.",
+                        title="Copilot request failed",
+                    )
+                else:
+                    run_status.update(
+                        label="Analysis complete",
+                        state="complete",
+                        expanded=False,
+                    )
+            if response is not None:
+                _render_assistant_message(response)
 
-        messages.append({"role": "user", "content": user_text})
-        messages.append(
-            {
-                "role": "assistant",
-                "content": response.reply_markdown,
-                "response": response.model_dump(),
-            }
-        )
+        if response is not None:
+            messages.append({"role": "user", "content": user_text})
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": response.reply_markdown,
+                    "response": response.model_dump(),
+                }
+            )
 
 
 @st.dialog("Operations & Retention Copilot", width="medium", position="right")

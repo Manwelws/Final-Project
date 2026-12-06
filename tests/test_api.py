@@ -721,7 +721,7 @@ def test_chat_returns_503_when_lazy_copilot_dataset_init_fails(client, monkeypat
         raise exc
 
     app.state.copilot_service = None
-    monkeypatch.setattr("final_project.serving.api.load_features_and_target", _raise_data_error)
+    monkeypatch.setattr("final_project.copilot.service.load_features_and_target", _raise_data_error)
 
     resp = client.post("/chat", json={"message": "Summarize portfolio."})
     assert resp.status_code == 503

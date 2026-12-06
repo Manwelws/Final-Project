@@ -256,7 +256,7 @@
 
 ## 🛠️ Verification Checklist for Presentation Day
 
-- [x] Test suite passing: `uv run pytest -q` (**247/247 passing**).
+- [x] Test suite passing: `uv run pytest -q` (**251/251 passing**).
 - [x] Retraining simulator operational: `uv run python notebooks/simulate_retraining.py`.
 - [x] Streamlit dashboard operational: `uv run streamlit run src/final_project/dashboard/app.py`.
 - [x] FastAPI microservice operational: `uv run uvicorn final_project.serving.api:app --reload`.

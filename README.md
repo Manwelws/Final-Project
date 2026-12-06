@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-247%2F247%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-251%2F251%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -639,7 +639,7 @@ uv run python notebooks/simulate_retraining.py
 ### 6. Run Automated Test Suite
 
 ```bash
-# Run all 247 automated tests
+# Run all 251 automated tests
 uv run pytest -q
 ```
 
@@ -684,7 +684,7 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 | `POST` | `/predict` | Single customer prediction with risk tier | `{"CustomerID": "cust-001", "Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}` |
 | `POST` | `/predict/batch` | High-throughput batch scoring (list `[...]` or `{"items": [...]}`) | `[{"Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}]` |
 | `POST` | `/explain` | Signed parent SHAP attribution decomposition | `{"profile": {"Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}}` |
-| `POST` | `/chat` | Stateless Operations & Retention Copilot turn with 6 read-only grounded tools | `{"messages": [{"role": "user", "content": "Explain why customer 4873-ILOLJ is at risk"}], "context": {"active_page": "Customer triage", "selected_customer_id": "4873-ILOLJ"}, "provider_override": "auto"}` |
+| `POST` | `/chat` | Stateless Operations & Retention Copilot turn with 6 read-only grounded tools | `{"message": "Explain why customer 4873-ILOLJ is at risk", "history": [], "context": {"active_page": "Customer triage", "selected_customer_id": "4873-ILOLJ"}, "provider_override": "auto"}` |
 
 ---
 
@@ -762,7 +762,7 @@ ChurnOps includes a grounded, read-only **Operations & Retention Copilot** expos
 │       ├── styles.py             # Light-mode design tokens & formatters
 │       ├── state.py              # Cached loaders, ROI & What-If engine
 │       └── pages/                # Executive overview, Customer triage, Model & drift ops
-├── tests/                        # 247 automated pytest test cases across 26 modules
+├── tests/                        # 251 automated pytest test cases across 26 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
 │   ├── presentation.md           # Slide deck & defense runbook

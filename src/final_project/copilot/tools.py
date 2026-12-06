@@ -245,6 +245,15 @@ def to_openai_tools() -> list[dict[str, Any]]:
     ]
 
 
+def _customer_not_found(customer_id: str) -> dict[str, Any]:
+    """Return a canonical not-found error payload for customer-scoped tools."""
+    return {
+        "found": False,
+        "customer_id": str(customer_id),
+        "error": f"Customer '{customer_id}' was not found in the scored holdout cohort.",
+    }
+
+
 def _safe_float(value: Any) -> float | None:
     """Convert a scalar to a finite Python float, or None if NaN/missing."""
     if value is None:
@@ -408,11 +417,7 @@ class CopilotToolbox:
         """Look up a single customer's profile, churn risk, and retention playbook."""
         row = self._find_customer_row(customer_id)
         if row is None:
-            return {
-                "found": False,
-                "customer_id": str(customer_id),
-                "error": f"Customer '{customer_id}' was not found in the scored holdout cohort.",
-            }
+            return _customer_not_found(customer_id)
 
         pos = int(row["pos"])
         profile = decode_encoded_row_to_profile(self._X_test_reset.iloc[pos])
@@ -438,11 +443,7 @@ class CopilotToolbox:
         """Return local parent-grouped SHAP risk drivers and protective factors for a customer."""
         row = self._find_customer_row(customer_id)
         if row is None:
-            return {
-                "found": False,
-                "customer_id": str(customer_id),
-                "error": f"Customer '{customer_id}' was not found in the scored holdout cohort.",
-            }
+            return _customer_not_found(customer_id)
 
         try:
             clamped_top_n = max(1, min(15, int(top_n)))
@@ -486,11 +487,7 @@ class CopilotToolbox:
         """Evaluate an ephemeral 5-lever Counterfactual What-If Simulation for a customer."""
         row = self._find_customer_row(customer_id)
         if row is None:
-            return {
-                "found": False,
-                "customer_id": str(customer_id),
-                "error": f"Customer '{customer_id}' was not found in the scored holdout cohort.",
-            }
+            return _customer_not_found(customer_id)
 
         overrides: dict[str, Any] = {}
         if contract is not None:
@@ -636,9 +633,9 @@ class CopilotToolbox:
 
         try:
             result = handler(**kwargs)
-        except TypeError as exc:
-            result = {"error": f"Invalid arguments for '{name}': {exc}"}
-            return result, f"{name} failed: invalid arguments"
+        except (TypeError, ValueError, KeyError, RuntimeError) as exc:
+            result = {"error": f"Tool '{name}' failed: {exc}"}
+            return result, f"{name} failed ({type(exc).__name__})"
 
         return result, _summarize_tool_result(name, result)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
+import logging
 import os
 from typing import Any, Protocol, runtime_checkable
 
@@ -16,6 +17,8 @@ from final_project.copilot.tools import (
     to_gemini_function_declarations,
     to_openai_tools,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderTimeoutError(Exception):
@@ -165,12 +168,14 @@ class GeminiProvider:
                 config=config,
             )
         except (TimeoutError, httpx.TimeoutException) as exc:
-            raise ProviderTimeoutError(f"Gemini timed out after {timeout_seconds:.1f}s") from exc
+            logger.warning("Gemini request timed out after %.1fs: %s", timeout_seconds, exc)
+            raise ProviderTimeoutError(f"Gemini Timeout ({timeout_seconds:.1f}s)") from exc
         except Exception as exc:
             msg = str(exc).lower()
+            logger.warning("Gemini request failed (%s): %s", type(exc).__name__, exc)
             if "timeout" in msg or "deadline" in msg or "504" in msg:
-                raise ProviderTimeoutError(f"Gemini deadline exceeded: {exc}") from exc
-            raise ProviderUnavailableError(f"Gemini error: {exc}") from exc
+                raise ProviderTimeoutError(f"Gemini Timeout ({type(exc).__name__})") from exc
+            raise ProviderUnavailableError(f"Gemini {type(exc).__name__}") from exc
 
         tool_calls: list[LLMToolCall] = []
         text_chunks: list[str] = []
@@ -345,17 +350,20 @@ class _OpenAICompatibleProvider:
             with httpx.Client(timeout=timeout_seconds, transport=self._transport) as client:
                 response = client.post(self.endpoint_url, headers=headers, json=payload)
         except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(
-                f"{self.name} timed out after {timeout_seconds:.1f}s"
-            ) from exc
+            logger.warning("%s timed out after %.1fs: %s", self.name, timeout_seconds, exc)
+            raise ProviderTimeoutError(f"{self.name} Timeout ({timeout_seconds:.1f}s)") from exc
         except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(f"{self.name} HTTP error: {exc}") from exc
+            logger.warning("%s HTTP error (%s): %s", self.name, type(exc).__name__, exc)
+            raise ProviderUnavailableError(f"{self.name} {type(exc).__name__}") from exc
 
-        if response.status_code == 429 or response.status_code >= 500 or response.status_code >= 400:
-            snippet = response.text[:200]
-            raise ProviderUnavailableError(
-                f"{self.name} returned HTTP {response.status_code}: {snippet}"
+        if response.status_code >= 400:
+            logger.warning(
+                "%s returned HTTP %s: %s",
+                self.name,
+                response.status_code,
+                response.text[:200],
             )
+            raise ProviderUnavailableError(f"{self.name} HTTP {response.status_code}")
 
         try:
             data = response.json()

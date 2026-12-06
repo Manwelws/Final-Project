@@ -16,6 +16,7 @@ import pandas as pd
 from final_project.data import get_stratified_split
 from final_project.domain.cost import CostMatrix
 from final_project.domain.risk import get_risk_playbook
+from final_project.drift import compute_dataset_psi
 from final_project.evaluation import compute_metrics_at_threshold
 from final_project.explainability import (
     CustomerExplanation,
@@ -501,3 +502,34 @@ def evaluate_what_if_scenario(
         after_explanation=after_exp,
         top_shap_shifts=shifts[:top_k_shifts],
     )
+
+
+def compute_feature_psi_matrix(
+    reference_path: Path | str = "data/reference/X_reference.csv",
+    live_features_dir: Path | str = "data/live/features",
+) -> pd.DataFrame:
+    """Compute the weekly per-feature Population Stability Index (PSI) matrix without Streamlit."""
+    ref_file = Path(reference_path)
+    live_dir = Path(live_features_dir)
+    if not ref_file.exists() or not live_dir.exists():
+        return pd.DataFrame()
+
+    ref_df = pd.read_csv(ref_file)
+    meta_cols = {"customer_id", "Churn Value", "feature_available_week", "label_release_week"}
+    feature_cols = [c for c in ref_df.columns if c not in meta_cols]
+    ref_features = ref_df[feature_cols]
+
+    weekly_records: dict[str, dict[str, float]] = {}
+    for week in range(1, 9):
+        feat_file = live_dir / f"week_{week}_features.csv"
+        if not feat_file.exists():
+            continue
+        w_df = pd.read_csv(feat_file)
+        common_cols = [c for c in feature_cols if c in w_df.columns]
+        psi_res = compute_dataset_psi(ref_features[common_cols], w_df[common_cols])
+        weekly_records[f"Week {week}"] = psi_res["feature_psi"]
+
+    if not weekly_records:
+        return pd.DataFrame()
+
+    return pd.DataFrame(weekly_records)
