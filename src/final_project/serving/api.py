@@ -10,16 +10,9 @@ import time
 from typing import Any
 import zlib
 from fastapi import FastAPI, HTTPException, status
-import pandas as pd
 from pydantic import ValidationError
 
-from final_project.analytics import (
-    build_scored_holdout_cohort,
-    split_model_holdout,
-)
-from final_project.copilot.service import CopilotService, _load_feature_psi_matrix_pure
-from final_project.copilot.tools import CopilotToolbox
-from final_project.data import load_features_and_target
+from final_project.copilot.service import CopilotService, create_default_copilot_service
 from final_project.registry import ModelBundle
 from final_project.explainability import explain_customer_instance, get_or_create_explainer
 from final_project.serving.schemas import (
@@ -137,31 +130,15 @@ def get_copilot_service() -> CopilotService:
     live_features_dir = Path(os.environ.get("CHURN_LIVE_FEATURES_DIR", "data/live/features"))
 
     try:
-        X, y = load_features_and_target(data_dir)
-        _, X_test, _, y_test = split_model_holdout(
-            X,
-            y,
-            test_samples=bundle.metadata.test_samples,
-            random_state=bundle.metadata.random_state,
-        )
-        cohort_df = build_scored_holdout_cohort(
+        service = create_default_copilot_service(
             bundle=bundle,
-            X_test=X_test,
-            y_test=y_test,
-            raw_excel_path=raw_excel_path,
-        )
-        drift_df = pd.read_csv(drift_path) if drift_path.exists() else None
-        feature_psi_df = _load_feature_psi_matrix_pure(reference_path, live_features_dir)
-        toolbox = CopilotToolbox(
-            bundle=bundle,
-            cohort_df=cohort_df,
-            X_test=X_test,
-            y_test=y_test,
             explainer=explainer,
-            drift_df=drift_df,
-            feature_psi_df=feature_psi_df,
+            data_dir=data_dir,
+            raw_excel_path=raw_excel_path,
+            drift_path=drift_path,
+            reference_path=reference_path,
+            live_features_dir=live_features_dir,
         )
-        service = CopilotService(toolbox=toolbox)
     except _COPILOT_INIT_ERRORS as exc:
         logger.error("Failed to initialize CopilotService from %s: %s", data_dir, exc, exc_info=True)
         raise HTTPException(

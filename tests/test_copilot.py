@@ -884,5 +884,138 @@ def test_copilot_package_never_imports_streamlit_or_mlflow_and_default_factory()
     assert proc.returncode == 0, f"Subprocess failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
 
 
+def test_toolbox_execute_tool_catches_malformed_args_without_raising() -> None:
+    """Malformed LLM tool arguments return a clean error dict and summary instead of raising."""
+    toolbox, _, _ = _build_hermetic_toolbox(include_drift=True)
+
+    result, summary = toolbox.execute_tool(
+        "list_high_risk_customers",
+        {"min_monthly_charges": "not-a-number"},
+    )
+    assert "error" in result
+    assert "list_high_risk_customers" in result["error"]
+    assert summary
+
+
+def test_system_prompt_explicitly_bans_glossary_avoid_synonyms() -> None:
+    """SYSTEM_PROMPT explicitly instructs the model to avoid banned GLOSSARY.md synonyms."""
+    from final_project.copilot.service import SYSTEM_PROMPT
+
+    lower_prompt = SYSTEM_PROMPT.lower()
+    for banned in (
+        "attrition",
+        "turnover",
+        "cancellation",
+        "lost customer",
+        "defector",
+        "feature drift",
+        "data drift",
+        "model decay",
+        "label delay",
+        "in-sample auc",
+        "risk bucket",
+        "customer chatbot",
+        "smote",
+    ):
+        assert banned in lower_prompt, f"SYSTEM_PROMPT should explicitly ban '{banned}'"
+    assert "avoid" in lower_prompt or "never use" in lower_prompt
+
+
+def test_unavailable_reply_always_lists_provider_statuses_and_env_vars() -> None:
+    """Unavailable reply_markdown lists both provider statuses and env vars in all failure modes."""
+    from final_project.copilot.providers import ProviderUnavailableError
+    from final_project.copilot.schemas import ChatRequest
+    from final_project.copilot.service import CopilotService
+
+    toolbox, _, _ = _build_hermetic_toolbox(include_drift=True)
+    env_vars = ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY")
+
+    # Case 1: All providers missing API keys
+    svc_missing = CopilotService(
+        toolbox=toolbox,
+        providers=[
+            _StubProvider("gemini", configured=False),
+            _StubProvider("openrouter", configured=False),
+            _StubProvider("groq", configured=False),
+        ],
+    )
+    resp_missing = svc_missing.chat(ChatRequest(message="Summarize risk"))
+    assert resp_missing.provider_used == "unavailable"
+    for var in env_vars:
+        assert var in resp_missing.reply_markdown
+    assert "gemini: skipped_missing_key" in resp_missing.reply_markdown
+    assert "openrouter: skipped_missing_key" in resp_missing.reply_markdown
+    assert "groq: skipped_missing_key" in resp_missing.reply_markdown
+
+    # Case 2: Configured provider fails with error
+    svc_error = CopilotService(
+        toolbox=toolbox,
+        providers=[
+            _StubProvider("gemini", configured=True, responses=[ProviderUnavailableError("HTTP 503")]),
+            _StubProvider("openrouter", configured=False),
+            _StubProvider("groq", configured=True, responses=[ProviderUnavailableError("HTTP 429")]),
+        ],
+    )
+    resp_error = svc_error.chat(ChatRequest(message="Summarize risk"))
+    assert resp_error.provider_used == "unavailable"
+    for var in env_vars:
+        assert var in resp_error.reply_markdown
+    assert "gemini: error" in resp_error.reply_markdown
+    assert "openrouter: skipped_missing_key" in resp_error.reply_markdown
+    assert "groq: error" in resp_error.reply_markdown
+
+
+def test_provider_errors_sanitize_raw_upstream_response_body() -> None:
+    """Provider errors expose concise status/type details without leaking raw upstream bodies."""
+    import httpx
+    import pytest
+
+    from final_project.copilot.providers import (
+        GeminiProvider,
+        GroqProvider,
+        ProviderTimeoutError,
+        ProviderUnavailableError,
+    )
+
+    secret_body = '{"error": {"message": "internal-upstream-secret-token-xyz123"}}'
+
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text=secret_body)
+
+    groq = GroqProvider(api_key="test-key", transport=httpx.MockTransport(err_handler))
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        groq.complete_turn("sys", [{"role": "user", "content": "hi"}], timeout_seconds=5.0)
+    assert "HTTP 503" in str(exc_info.value)
+    assert "internal-upstream-secret-token-xyz123" not in str(exc_info.value)
+
+    class _BoomModels:
+        def generate_content(self, *, model, contents, config):
+            raise RuntimeError("raw-upstream-gemini-secret-abc999")
+
+    class _BoomClient:
+        def __init__(self, *, api_key, http_options):
+            self.models = _BoomModels()
+
+    gemini = GeminiProvider(api_key="test-key", client_factory=_BoomClient)
+    with pytest.raises(ProviderUnavailableError) as gemini_exc:
+        gemini.complete_turn("sys", [{"role": "user", "content": "hi"}], timeout_seconds=5.0)
+    assert "RuntimeError" in str(gemini_exc.value)
+    assert "raw-upstream-gemini-secret-abc999" not in str(gemini_exc.value)
+
+    class _DeadlineModels:
+        def generate_content(self, *, model, contents, config):
+            raise RuntimeError("504 deadline exceeded raw-secret-deadline")
+
+    class _DeadlineClient:
+        def __init__(self, *, api_key, http_options):
+            self.models = _DeadlineModels()
+
+    gemini_timeout = GeminiProvider(api_key="test-key", client_factory=_DeadlineClient)
+    with pytest.raises(ProviderTimeoutError) as timeout_exc:
+        gemini_timeout.complete_turn("sys", [{"role": "user", "content": "hi"}], timeout_seconds=5.0)
+    assert "raw-secret-deadline" not in str(timeout_exc.value)
+
+
+
 
 

@@ -29,6 +29,7 @@ from final_project.analytics import (
     align_customer_ids,
     build_scored_holdout_cohort,
     calculate_confusion_at_cutoff,
+    compute_feature_psi_matrix,
     compute_grounded_holdout_roi,
     compute_holdout_financial_impact,
     decode_encoded_row_to_profile,
@@ -171,32 +172,7 @@ def load_feature_psi_matrix(
     live_features_dir: str = "data/live/features",
 ) -> pd.DataFrame:
     """Compute and cache the 27-feature x 8-week Population Stability Index (PSI) matrix."""
-    ref_file = Path(reference_path)
-    live_dir = Path(live_features_dir)
-    if not ref_file.exists() or not live_dir.exists():
-        return pd.DataFrame()
-
-    from final_project.drift import compute_dataset_psi
-
-    ref_df = pd.read_csv(ref_file)
-    meta_cols = {"customer_id", "Churn Value", "feature_available_week", "label_release_week"}
-    feature_cols = [c for c in ref_df.columns if c not in meta_cols]
-    ref_features = ref_df[feature_cols]
-
-    weekly_records: dict[str, dict[str, float]] = {}
-    for w in range(1, 9):
-        feat_file = live_dir / f"week_{w}_features.csv"
-        if not feat_file.exists():
-            continue
-        w_df = pd.read_csv(feat_file)
-        common_cols = [c for c in feature_cols if c in w_df.columns]
-        psi_res = compute_dataset_psi(ref_features[common_cols], w_df[common_cols])
-        weekly_records[f"Week {w}"] = psi_res["feature_psi"]
-
-    if not weekly_records:
-        return pd.DataFrame()
-
-    return pd.DataFrame(weekly_records)
+    return compute_feature_psi_matrix(reference_path, live_features_dir)
 
 
 @st.cache_data(show_spinner=False, ttl=60)
