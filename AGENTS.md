@@ -39,7 +39,7 @@ Uses a strictly disjoint **30/15/55** split (30% pre-simulation baseline clone, 
 - `README.md` — operations, architecture, and API documentation
 
 ## Conventions
-- **Do not commit or push directly to `master` unless gated checks pass**: By default, create a feature/ticket branch (e.g. `feat/issue-<n>`), commit, push, and open a Pull Request. Direct commits/pushes to `master` are allowed **only after** running `/code-review`, confirming all tests pass (`uv run ruff check .` and `uv run pytest -q`), and resolving all review findings and issues (asking the user if required).
+- **Push directly to `master` once gated checks pass**: Do not commit or push directly to `master` while work is unverified. Once `/code-review` is complete, all checks pass (`uv run ruff check .` and `uv run pytest -q`), and all review findings and issues are resolved, merge and push directly to `master` without stopping at an open PR.
 - Paths in code are relative to project root (e.g. `data/processed/X_features.csv`).
 - Architectural and simulation decisions are documented inline in `src/final_project/simulation.py` (`DECISION` / `ALTERNATIVES CONSIDERED` / `WHY NOT PICKED` blocks) and in `docs/adr/`.
 
