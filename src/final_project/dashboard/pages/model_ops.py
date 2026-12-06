@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from final_project.dashboard.copilot_drawer import render_copilot_header_controls
 from final_project.dashboard.pages.drift_monitor import render_drift_section
 from final_project.dashboard.pages.experiment_hub import render_mlflow_experiments_section
 from final_project.dashboard.pages.model_diagnostics import render_model_benchmark_section
@@ -21,6 +22,7 @@ def render_model_ops_page() -> None:
     render_page_header(
         "Model & drift ops",
         "Dual Monitoring & Retraining Architecture, production champion diagnostics, and MLflow experiment tracking.",
+        right_slot=lambda: render_copilot_header_controls("Model & drift ops"),
     )
 
     section = st.segmented_control(

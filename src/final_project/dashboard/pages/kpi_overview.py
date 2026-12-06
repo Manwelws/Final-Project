@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 from sklearn.metrics import roc_auc_score
 import streamlit as st
 
+from final_project.dashboard.copilot_drawer import render_copilot_header_controls
 from final_project.dashboard.state import (
     CONTRACT_OPTIONS,
     ModelArtifactLoadError,
@@ -161,6 +162,7 @@ def render_kpi_overview_page() -> None:
             f"Snapshot of {format_count(holdout_n)} scored holdout accounts — cost savings, "
             "grounded retention ROI, and where churn risk concentrates."
         ),
+        right_slot=lambda: render_copilot_header_controls("Executive overview"),
     )
 
     # ── 4 equal-width bordered KPI cards ──
