@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-217%2F217%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-247%2F247%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -65,7 +65,7 @@ flowchart LR
 
     subgraph ServingLayer["3. SERVING & DEPLOYMENT LAYER"]
         REGISTRY[("Model Artifact Registry\nmodels/model.joblib\nmodels/metadata.json")]
-        API["FastAPI REST Microservice\n(:8000 /health, /ready, /predict, /predict/batch, /explain)"]
+        API["FastAPI REST Microservice\n(:8000 /health, /ready, /predict, /predict/batch, /explain, /chat)"]
         DOCKER["Docker Containerization\n(python:3.14-slim, Non-Root appuser UID 10001)"]
 
         REGISTRY --> API --> DOCKER
@@ -639,7 +639,7 @@ uv run python notebooks/simulate_retraining.py
 ### 6. Run Automated Test Suite
 
 ```bash
-# Run all 217 automated tests
+# Run all 247 automated tests
 uv run pytest -q
 ```
 
@@ -684,6 +684,24 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 | `POST` | `/predict` | Single customer prediction with risk tier | `{"CustomerID": "cust-001", "Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}` |
 | `POST` | `/predict/batch` | High-throughput batch scoring (list `[...]` or `{"items": [...]}`) | `[{"Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}]` |
 | `POST` | `/explain` | Signed parent SHAP attribution decomposition | `{"profile": {"Gender": "Female", "Senior Citizen": "No", "Partner": "No", "Dependents": "No", "Tenure Months": 2.0, "Phone Service": "Yes", "Multiple Lines": "No", "Internet Service": "Fiber optic", "Online Security": "No", "Online Backup": "No", "Device Protection": "No", "Tech Support": "No", "Streaming TV": "Yes", "Streaming Movies": "Yes", "Contract": "Month-to-month", "Paperless Billing": "Yes", "Payment Method": "Electronic check", "Monthly Charges": 89.5, "Total Charges": 179.0, "CLTV": 3200.0}}` |
+| `POST` | `/chat` | Stateless Operations & Retention Copilot turn with 6 read-only grounded tools | `{"messages": [{"role": "user", "content": "Explain why customer 4873-ILOLJ is at risk"}], "context": {"active_page": "Customer triage", "selected_customer_id": "4873-ILOLJ"}, "provider_override": "auto"}` |
+
+---
+
+## 🤖 Operations & Retention Copilot
+
+ChurnOps includes a grounded, read-only **Operations & Retention Copilot** exposed both via `POST /chat` and a native right-side drawer in the Streamlit Operations Dashboard (`src/final_project/dashboard/copilot_drawer.py`):
+
+- **6 Read-Only Grounded Tools** (`src/final_project/copilot/tools.py`, backed by `src/final_project/analytics.py`):
+  1. `get_portfolio_summary` — holdout risk tier distribution, Cost-Optimal Cutoff savings, and retention ROI.
+  2. `list_high_risk_customers` — top at-risk holdout accounts filtered by risk tier, contract, and monthly charges.
+  3. `lookup_customer` — full CRM profile, predicted probability, operational risk tier, and retention playbook.
+  4. `explain_customer` — signed parent-feature SHAP risk drivers and protective factors.
+  5. `simulate_what_if` — 5-lever Counterfactual What-If simulation (`Contract`, `Monthly Charges`, `Tech Support`, `Online Security`, `Payment Method`).
+  6. `get_drift_and_model_status` — weekly PSI drift metrics, prequential `Live AUC` timeline, and Week 7 retraining recovery.
+- **Fail-Fast Provider Chain**: Automatically routes `Gemini → OpenRouter → Groq` (`src/final_project/copilot/providers.py`). If no API keys are configured or cloud providers are unreachable, `POST /chat` still returns HTTP `200` with `provider_used="unavailable"` and an actionable fallback notice.
+- **Configuration (`.env`)**: Set any subset of `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `GROQ_API_KEY` in `.env` (or environment variables).
+- **Right-Side Streamlit Drawer**: Toggleable from the top header with a provider override selector (`Auto`, `Gemini 2.5 Flash`, `OpenRouter`, `Groq`) and **3×4 page-aware starter pills** (4 tailored quick prompts per view across `Executive overview`, `Customer triage`, and `Model & drift ops`).
 
 ---
 
@@ -713,7 +731,14 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │   └── figures/
 ├── src/final_project/
 │   ├── __init__.py               # Package marker
+│   ├── analytics.py              # Streamlit-free cohort scoring, ROI & What-If engine
 │   ├── cli.py                    # Unified console CLI (`churn`)
+│   ├── copilot/                  # Operations & Retention Copilot (6 tools + LLM chain)
+│   │   ├── __init__.py
+│   │   ├── providers.py          # Fail-fast Gemini → OpenRouter → Groq adapters
+│   │   ├── schemas.py            # /chat Pydantic v2 request/response contracts
+│   │   ├── service.py            # Stateless tool-calling Copilot orchestrator
+│   │   └── tools.py              # 6 read-only grounded tools & schema adapters
 │   ├── data.py                   # Data loaders & stratified splitting
 │   ├── domain/                   # CostMatrix & business domain models (risk, policies)
 │   ├── reporting.py              # Evaluation report & figure generation
@@ -727,16 +752,17 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │   ├── tuning.py                 # Optuna & MLflow Bayesian tuning
 │   ├── serving/                  # FastAPI REST service & adapters
 │   │   ├── __init__.py
-│   │   ├── api.py                # FastAPI app & 5 routes
+│   │   ├── api.py                # FastAPI app & 6 routes (incl. POST /chat)
 │   │   ├── schemas.py            # Pydantic v2 request/response schemas
 │   │   └── adapter.py            # Profile ↔ feature-vector resolution
 │   └── dashboard/                # Streamlit Operations Dashboard (3-view top-nav)
 │       ├── __init__.py
 │       ├── app.py                # 3-view top-navigation router
+│       ├── copilot_drawer.py     # Right-side Copilot drawer & 3×4 starter pills
 │       ├── styles.py             # Light-mode design tokens & formatters
 │       ├── state.py              # Cached loaders, ROI & What-If engine
 │       └── pages/                # Executive overview, Customer triage, Model & drift ops
-├── tests/                        # 217 automated pytest test cases across 25 modules
+├── tests/                        # 247 automated pytest test cases across 26 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
 │   ├── presentation.md           # Slide deck & defense runbook
