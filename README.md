@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-185%2F185%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-200%2F200%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -569,15 +569,16 @@ ChurnOps decomposes 27 one-hot preprocessed features back into intuitive parent 
 
 ## 🔄 Streaming Retraining Pipeline (ADR 0001)
 
-Simulates production streaming conditions over an 8-week horizon with realistic operational constraints:
+Simulates production streaming conditions over an 8-week horizon with realistic operational constraints and zero in-sample leakage:
+- **Disjoint 30/15/55 Split & Week-0 Baseline Clone**: `SimulationRunner` loads `models/model.joblib` solely to inherit the production estimator class and hyperparameters, fits a clean Week-0 baseline clone on a strictly disjoint **30%** pre-simulation partition, isolates a **15%** static `Reference Data` holdout, and streams the remaining **55%** population across 8 weekly batches.
 - **2-Week Label Lag**: Customer churn status is confirmed only after 14 days of inactivity.
-- **Covariate & Concept Drift**: Injected at Week 5 (Monthly Charges ×1.25, Tenure Months ×0.70, 30% label flip on high-charge retained customers). Week 5 peak PSI is driven by `Tenure Months` (psi_max 4.3499; psi_mean 0.2288).
-- **Dual Triggering Architecture**:
+- **Covariate & Concept Drift**: Injected at Week 5 (`Monthly Charges` ×1.25, `Tenure Months` ×0.70, 30% label flip on high-charge retained customers). Week 5 peak PSI is driven by `Tenure Months` (`psi_max` `2.7779`; `psi_mean` `0.1713`).
+- **Dual Triggering Architecture & Prequential `Live AUC`**:
   1. *Unsupervised PSI Monitor*: Detects feature distribution shifts (`PSI >= 0.25` → Significant Shift).
-  2. *Supervised Decay Trigger*: Fires when rolling 2-week live AUC drops **strictly > 0.05** below the historical peak (`live_auc < best_auc - 0.05`).
-- **Trigger Timeline & Baseline**: Retraining triggers at **Week 3** (initial warm-up), **Week 5**, and **Week 7** under performance decay. The **never-retrain baseline** holds flat at **0.8363 AUC** on static reference.
+  2. *Supervised Decay Trigger*: Scores newly released labels strictly **prequentially (test-then-train)** before any retraining fit, firing when `Live AUC` drops **strictly > 0.05** below the historical peak (`live_auc < best_auc - 0.05`), compared apples-to-apples against `never_retrain_auc_live`.
+- **Trigger Timeline & Recovery**: Zero false pre-drift retrains occur; retraining triggers at **Week 7** (`recent AUC 0.7720 < best 0.8587 - 0.05`). At **Week 8**, the retrained model recovers to **`0.8358` `Live AUC`** vs **`0.8122`** for the frozen `never_retrain_auc_live` baseline (+0.0236 AUC), while `never_retrain_auc_reference` holds flat at **`0.8308` AUC** on static reference.
 - **Exponential Sample Decay**: Applies recency weight $w = 0.85^{\text{weeks\_old}}$ during retraining, preventing stale data from diluting recent drift patterns.
-- **Artifacts**: Retrained checkpoints and metadata are exported to `models/retrained/week_N/` (weeks 3, 5, 7).
+- **Artifacts**: Retrained checkpoints and metadata are exported to `models/retrained/week_N/` (week 7).
 
 ---
 
@@ -638,7 +639,7 @@ uv run python notebooks/simulate_retraining.py
 ### 6. Run Automated Test Suite
 
 ```bash
-# Run all 185 automated tests
+# Run all 200 automated tests
 uv run pytest -q
 ```
 
@@ -701,7 +702,7 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 ├── models/
 │   ├── model.joblib              # Serialized production model artifact
 │   ├── metadata.json             # Typed training & evaluation metadata
-│   └── retrained/                # Retrained checkpoints per week (week_3, week_5, week_7)
+│   └── retrained/                # Retrained checkpoints per week (week_7)
 │       └── week_N/
 │           └── metrics.json
 ├── notebooks/
@@ -735,7 +736,7 @@ uv run churn dashboard --port 8501 --host 0.0.0.0
 │       ├── styles.py             # Dark modern design system tokens
 │       ├── state.py              # Cached loaders & KPI calculations
 │       └── pages/                # 5 dedicated dashboard views
-├── tests/                        # 185 automated pytest test cases across 25 modules
+├── tests/                        # 200 automated pytest test cases across 25 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
 │   ├── presentation.md           # Slide deck & defense runbook

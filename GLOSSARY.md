@@ -35,7 +35,7 @@ A two-tiered monitoring strategy to handle label lag:
 _Avoid_: Drift trigger without labels, single-tier monitoring
 
 **Live AUC**:
-The rolling out-of-sample ROC-AUC computed across the most recent 2 weeks of released ground-truth labels (weeks $N-2$ and $N-3$). Measures contemporary model discrimination on delayed incoming production batches.
+Strict **prequential (test-then-train)** out-of-sample ROC-AUC computed on newly released ground-truth labels (scored before those labels ever enter any retraining fit), compared apples-to-apples against `never_retrain_auc_live` on the same labeled streaming batch. Measures contemporary model discrimination on delayed incoming production batches with zero in-sample leakage.
 _Avoid_: In-sample AUC, offline AUC, reference AUC
 
 **Performance Decay Trigger**:
@@ -49,6 +49,18 @@ _Avoid_: Expanding window (dilutes drift adaptation), sliding window (drasticall
 **Cost-Optimal Cutoff (Decision Threshold)**:
 The calibrated classification threshold $\tau$ stored in `models/metadata.json` (`optimal_threshold`), derived on the validation split under $C_{\text{FN}}=\$200$ and $C_{\text{FP}}=\$20$ to minimize expected financial loss on the holdout portfolio. Any customer with predicted churn probability $\ge \tau$ is triaged for retention intervention.
 _Avoid_: Arbitrary 0.5 default, untuned threshold, symmetric F1 cutoff
+
+**Operational Risk Tier**:
+The three-band customer retention triage classification derived from predicted churn probability $p$ and Cost-Optimal Cutoff $\tau$: `Low` ($p < \tau$, Emerald — monitor / loyalty track), `Medium` ($\tau \le p < 0.50$, Amber — automated low-touch outreach with a `$20` soft retention offer), and `High` ($p \ge 0.50$, Crimson — high-touch specialist call / priority save).
+_Avoid_: Risk bucket, severity level
+
+**Operations & Retention Copilot**:
+A strictly read-only internal analytical assistant grounded in the scored holdout cohort and live model/drift tools, enabling retention analysts and stakeholders to inspect portfolio risk, customer drivers, and drift status without mutating state.
+_Avoid_: Customer chatbot, support bot, autonomous agent
+
+**Counterfactual What-If Simulation**:
+An ephemeral single-account scenario evaluation across 5 actionable retention levers that returns predicted churn probability delta, `Operational Risk Tier` shift, and top-3 SHAP attribution shift without mutating portfolio artifacts.
+_Avoid_: Permanent customer edit, synthetic persona
 
 **Reference Data**:
 A static pre-drift holdout slice (`data/reference/X_reference.csv`, `y_reference.csv`, 15% of the cleaned population) strictly isolated from retraining. Used as the baseline distribution for weekly unsupervised PSI checks and as a static evaluation set to benchmark both the never-retrain baseline and retrained models across weeks.
