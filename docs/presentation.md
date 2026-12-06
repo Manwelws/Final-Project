@@ -179,6 +179,7 @@
   - `POST /predict` (Single customer real-time inference with risk score and triage tier: **Low, Medium, High**).
   - `POST /predict/batch` (High-throughput portfolio scoring).
   - `POST /explain` (Real-time customer-level SHAP attributions with parent group clustering).
+  - `POST /chat` (Stateless **Operations & Retention Copilot** turn backed by 6 read-only grounded tools and a fail-fast `Gemini → OpenRouter → Groq` provider chain).
 * **Dual Schema Architecture**:
   - Flexible raw schema for CRM integrations (handles strings like `"Yes"`, `"Month-to-month"`).
   - Preprocessed numeric schema for internal batch workloads.
@@ -197,6 +198,7 @@
   3. **Page 3: Drift & Retraining Monitor**: Weekly PSI drift timeline, feature shift distribution, and automated retraining event log.
   4. **Page 4: Live Retention Scoring & Triage**: Customer risk profile explorer, interactive feature what-if adjuster (e.g. converting month-to-month to 1-year contract), and real-time waterfall explainability.
   5. **Page 5: MLflow Experiment Hub**: Live hyperparameter scatter plots, run comparisons, and model registry artifacts.
+  6. **Operations & Retention Copilot Drawer**: Native right-side chat drawer wired to `POST /chat` with 6 read-only grounded tools and 3×4 page-aware starter pills.
 * **Speaker Script**:
   > *"Our stakeholder dashboard is built with Streamlit and styled with a glassmorphism design system. It caters to both executives tracking portfolio revenue at risk and frontline retention agents conducting what-if simulations to save individual customers."*
 
@@ -254,10 +256,10 @@
 
 ## 🛠️ Verification Checklist for Presentation Day
 
-- [x] Test suite passing: `uv run pytest -q` (**200/200 passing**).
+- [x] Test suite passing: `uv run pytest -q` (**247/247 passing**).
 - [x] Retraining simulator operational: `uv run python notebooks/simulate_retraining.py`.
 - [x] Streamlit dashboard operational: `uv run streamlit run src/final_project/dashboard/app.py`.
 - [x] FastAPI microservice operational: `uv run uvicorn final_project.serving.api:app --reload`.
 - [x] Docker build verified: `docker compose build`.
 - [x] Evaluation report and figures verified in `reports/` and `reports/figures/`.
-- [x] All five API routes verified: `/health`, `/ready`, `/predict`, `/predict/batch`, `/explain`.
+- [x] All six API routes verified: `/health`, `/ready`, `/predict`, `/predict/batch`, `/explain`, `/chat`.
