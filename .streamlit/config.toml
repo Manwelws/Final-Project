@@ -1,0 +1,45 @@
+# Locked bright light theme configuration (ChurnOps Spec #93, Ticket #89 / #98).
+
+[theme]
+base = "light"
+primaryColor = "#0284C7"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6F8"
+textColor = "#111827"
+borderColor = "#E5E7EB"
+codeBackgroundColor = "#F3F4F6"
+linkColor = "#0284C7"
+redColor = "#E11D48"
+orangeColor = "#D97706"
+yellowColor = "#CA8A04"
+greenColor = "#059669"
+blueColor = "#0284C7"
+violetColor = "#7C3AED"
+grayColor = "#6B7280"
+dataframeBorderColor = "#E5E7EB"
+dataframeHeaderBackgroundColor = "#F8FAFC"
+dataframeHeaderTextColor = "#111827"
+chartCategoricalColors = ["#0284C7", "#059669", "#D97706", "#E11D48", "#7C3AED", "#0891B2", "#6B7280"]
+font = "'Plus Jakarta Sans':https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+headingFont = "'Plus Jakarta Sans':https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+baseFontSize = 15
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+baseRadius = "0.65rem"
+buttonRadius = "0.65rem"
+showWidgetBorder = true
+showSidebarBorder = true
+linkUnderline = false
+paddingTop = "2rem"
+paddingBottom = "5.5rem"
+
+[theme.sidebar]
+backgroundColor = "#F8FAFC"
+secondaryBackgroundColor = "#FFFFFF"
+codeBackgroundColor = "#F1F5F9"
+textColor = "#111827"
+borderColor = "#E5E7EB"
+primaryColor = "#0284C7"
+linkColor = "#0284C7"
+paddingTop = "1rem"
