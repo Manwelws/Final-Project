@@ -35,7 +35,20 @@ def generate_drift_timeline_chart(drift_df: pd.DataFrame) -> go.Figure:
 
     weeks = drift_df["week"].tolist()
     live_auc = drift_df["retrain_model_auc_recent"].tolist()
-    ref_auc = drift_df["never_retrain_auc_reference"].tolist()
+    use_live_baseline = (
+        "never_retrain_auc_live" in drift_df.columns
+        and drift_df["never_retrain_auc_live"].notna().any()
+    )
+    baseline_auc = (
+        drift_df["never_retrain_auc_live"].tolist()
+        if use_live_baseline
+        else drift_df["never_retrain_auc_reference"].tolist()
+    )
+    baseline_trace_name = (
+        "Never-Retrain Baseline AUC (Live)"
+        if use_live_baseline
+        else "Never-Retrain Baseline AUC (Static Ref)"
+    )
     psi_mean = drift_df["psi_mean"].tolist()
     retrained = drift_df["retrained"].tolist()
 
@@ -69,9 +82,9 @@ def generate_drift_timeline_chart(drift_df: pd.DataFrame) -> go.Figure:
     fig.add_trace(
         go.Scatter(
             x=weeks,
-            y=ref_auc,
+            y=baseline_auc,
             mode="lines+markers",
-            name="Never-Retrain Baseline AUC (Static Ref)",
+            name=baseline_trace_name,
             line=dict(color=COLORS["primary"], width=2, dash="dash"),
             marker=dict(size=6, color=COLORS["primary"]),
         ),
@@ -254,11 +267,17 @@ def render_drift_monitor_page() -> None:
     drift_weeks = drift_df[drift_df["psi_status"] == "Significant Shift (Drift Detected)"]["week"].tolist() if "psi_status" in drift_df.columns else []
     psi_delta = f"Week {drift_weeks[0]} Onset (Drift)" if drift_weeks else "No Significant Drift"
 
+    baseline_col = (
+        "never_retrain_auc_live"
+        if "never_retrain_auc_live" in drift_df.columns
+        and not drift_df["never_retrain_auc_live"].dropna().empty
+        else "never_retrain_auc_reference"
+    )
     auc_delta_variant = "neutral"
     if latest_auc is None:
         auc_delta = "Awaiting released labels"
-    elif "never_retrain_auc_reference" in drift_df.columns and not drift_df["never_retrain_auc_reference"].dropna().empty:
-        never_auc = float(drift_df["never_retrain_auc_reference"].dropna().iloc[-1])
+    elif baseline_col in drift_df.columns and not drift_df[baseline_col].dropna().empty:
+        never_auc = float(drift_df[baseline_col].dropna().iloc[-1])
         auc_diff = latest_auc - never_auc
         auc_delta = f"{auc_diff:+.3f} vs Never-Retrain"
         auc_delta_variant = "positive" if auc_diff >= 0 else "negative"
@@ -346,6 +365,7 @@ def render_drift_monitor_page() -> None:
 
     with tab3:
         st.markdown("##### 📋 Retraining Trigger Event Logs")
+        baseline_label = "Baseline Live AUC" if baseline_col == "never_retrain_auc_live" else "Baseline Ref AUC"
         display_df = drift_df[
             [
                 "week",
@@ -353,7 +373,7 @@ def render_drift_monitor_page() -> None:
                 "psi_mean",
                 "psi_max",
                 "psi_status",
-                "never_retrain_auc_reference",
+                baseline_col,
                 "retrain_model_auc_recent",
                 "retrained",
                 "trigger_reason",
@@ -365,7 +385,7 @@ def render_drift_monitor_page() -> None:
             "Mean PSI",
             "Max PSI",
             "PSI Status",
-            "Baseline Ref AUC",
+            baseline_label,
             "Retrained Live AUC",
             "Retrained?",
             "Decision Trigger Reason",

@@ -1,9 +1,9 @@
-week,n_labeled,psi_mean,psi_max,psi_status,never_retrain_auc_reference,retrain_model_auc_recent,retrained,trigger_reason,best_retrain_auc
-1,0,0.0027,0.0275,Stable,,,False,awaiting label release,
-2,0,0.0018,0.0156,Stable,,,False,awaiting label release,
-3,749,0.0019,0.0231,Stable,0.8363,0.9702,True,initial training,0.9702
-4,1647,0.0022,0.0369,Stable,0.8363,0.9569,False,monitoring,0.9702
-5,2545,0.2288,4.3499,Significant Shift (Drift Detected),0.8363,0.863,True,performance decay: recent AUC 0.8630 < best 0.9702 - 0.05,0.9702
-6,3442,0.228,4.3335,Significant Shift (Drift Detected),0.8363,0.9545,False,monitoring,0.9702
-7,4339,0.2286,4.3441,Significant Shift (Drift Detected),0.8363,0.8377,True,performance decay: recent AUC 0.8377 < best 0.9702 - 0.05,0.9702
-8,5236,0.2327,4.3607,Significant Shift (Drift Detected),0.8363,0.9466,False,monitoring,0.9702
+week,n_labeled,psi_mean,psi_max,psi_status,never_retrain_auc_reference,never_retrain_auc_live,retrain_model_auc_recent,best_retrain_auc,retrained,trigger_reason
+1,0,0.0058,0.0501,Stable,,,,,False,awaiting label release
+2,0,0.0035,0.0337,Stable,,,,,False,awaiting label release
+3,485,0.0049,0.0486,Stable,0.8308,0.8445,0.8445,0.8445,False,monitoring
+4,1065,0.0046,0.0433,Stable,0.8308,0.8587,0.8587,0.8587,False,monitoring
+5,1645,0.1713,2.7779,Significant Shift (Drift Detected),0.8308,0.8404,0.8404,0.8587,False,monitoring
+6,2225,0.172,2.7779,Significant Shift (Drift Detected),0.8308,0.8234,0.8234,0.8587,False,monitoring
+7,2805,0.1666,2.7539,Significant Shift (Drift Detected),0.8308,0.772,0.772,0.8587,True,performance decay: recent AUC 0.7720 < best 0.8587 - 0.05
+8,3385,0.1663,2.7275,Significant Shift (Drift Detected),0.8308,0.8122,0.8358,0.8587,False,monitoring

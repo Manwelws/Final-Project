@@ -29,10 +29,12 @@ from final_project.simulation import SimulationConfig, SimulationRunner
 
 
 def main() -> None:
-    # DECISION: 8 weekly batches, shuffled with random_state=42.
+    # DECISION: Disjoint 30/15/55 stratified split (baseline_frac=0.30, reference_frac=0.15,
+    # streaming population=0.55) with 8 weekly batches, random_state=42.
+    # Strict prequential (test-then-train) single-week Live AUC (recent_window_weeks=1).
     # Drift starts at week 5; label delay = 2 weeks; price * 1.25, tenure * 0.7;
     # Concept flip prob = 0.30; returning frac = 0.20; AUC drop threshold = 0.05;
-    # Sample decay rate = 0.85; reference frac = 0.15; recent window = 2 weeks.
+    # Sample decay rate = 0.85.
     config = SimulationConfig(
         n_weeks=8,
         drift_start_week=5,
@@ -43,8 +45,9 @@ def main() -> None:
         returning_frac=0.20,
         auc_drop_threshold=0.05,
         min_labels_for_retrain=200,
+        baseline_frac=0.30,
         reference_frac=0.15,
-        recent_window_weeks=2,
+        recent_window_weeks=1,
         sample_decay_rate=0.85,
         random_state=42,
     )
