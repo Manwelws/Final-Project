@@ -314,6 +314,15 @@ def test_drift_monitor_components(synthetic_simulation_artifacts, synthetic_refe
     fig_timeline = generate_drift_timeline_chart(drift_df)
     assert len(fig_timeline.data) >= 3
     assert "Streaming Retraining Timeline" in fig_timeline.layout.title.text
+    # Prefers never_retrain_auc_live when present
+    trace_names = [t.name for t in fig_timeline.data]
+    assert any("Live" in name and "Never-Retrain" in name for name in trace_names)
+
+    # Falls back to never_retrain_auc_reference when never_retrain_auc_live is absent
+    legacy_df = drift_df.drop(columns=["never_retrain_auc_live"])
+    fig_legacy = generate_drift_timeline_chart(legacy_df)
+    legacy_names = [t.name for t in fig_legacy.data]
+    assert any("Static Ref" in name and "Never-Retrain" in name for name in legacy_names)
 
     # 2. Feature PSI Matrix & Heatmap
     ref_file, live_dir = synthetic_reference_and_live
