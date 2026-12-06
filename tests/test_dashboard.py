@@ -504,5 +504,318 @@ def test_experiment_hub_components() -> None:
     assert "Distribution" in fig_box.layout.title.text
 
 
+def test_align_customer_ids_fallback_and_excel_alignment(tmp_path) -> None:
+    """Verify CustomerID alignment from Excel, out-of-bounds fallback, and missing/unreadable fallback."""
+    from final_project.dashboard.state import align_customer_ids
+
+    missing_path = tmp_path / "does_not_exist.xlsx"
+    assert align_customer_ids([5, 12, 99], raw_excel_path=missing_path) == [
+        "HOLDOUT-0001",
+        "HOLDOUT-0002",
+        "HOLDOUT-0003",
+    ]
+
+    bad_excel = tmp_path / "bad.xlsx"
+    pd.DataFrame({"OtherCol": ["A", "B"]}).to_excel(bad_excel, index=False)
+    assert align_customer_ids([0, 1], raw_excel_path=bad_excel) == [
+        "HOLDOUT-0001",
+        "HOLDOUT-0002",
+    ]
+
+    good_excel = tmp_path / "telco.xlsx"
+    pd.DataFrame({"CustomerID": ["1000-AAAA", "2000-BBBB", "3000-CCCC"]}).to_excel(
+        good_excel, index=False
+    )
+    assert align_customer_ids(pd.Index([2, 0, 99, -1]), raw_excel_path=good_excel) == [
+        "3000-CCCC",
+        "1000-AAAA",
+        "HOLDOUT-0003",
+        "HOLDOUT-0004",
+    ]
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {
+            "gender": "Female",
+            "senior_citizen": "No",
+            "partner": "No",
+            "dependents": "No",
+            "tenure_months": 2.0,
+            "phone_service": "Yes",
+            "multiple_lines": "No",
+            "internet_service": "Fiber optic",
+            "online_security": "No",
+            "online_backup": "No",
+            "device_protection": "No",
+            "tech_support": "No",
+            "streaming_tv": "Yes",
+            "streaming_movies": "Yes",
+            "contract": "Month-to-month",
+            "paperless_billing": "Yes",
+            "payment_method": "Electronic check",
+            "monthly_charges": 89.5,
+            "total_charges": 179.0,
+            "cltv": 3200.0,
+        },
+        {
+            "gender": "Male",
+            "senior_citizen": "Yes",
+            "partner": "Yes",
+            "dependents": "Yes",
+            "tenure_months": 64.0,
+            "phone_service": "Yes",
+            "multiple_lines": "Yes",
+            "internet_service": "DSL",
+            "online_security": "Yes",
+            "online_backup": "Yes",
+            "device_protection": "Yes",
+            "tech_support": "Yes",
+            "streaming_tv": "No",
+            "streaming_movies": "No",
+            "contract": "Two year",
+            "paperless_billing": "No",
+            "payment_method": "Credit card (automatic)",
+            "monthly_charges": 54.0,
+            "total_charges": 3456.0,
+            "cltv": 4800.0,
+        },
+        {
+            "gender": "Male",
+            "senior_citizen": "No",
+            "partner": "Yes",
+            "dependents": "No",
+            "tenure_months": 24.0,
+            "phone_service": "Yes",
+            "multiple_lines": "No",
+            "internet_service": "No",
+            "online_security": "No",
+            "online_backup": "No",
+            "device_protection": "No",
+            "tech_support": "No",
+            "streaming_tv": "No",
+            "streaming_movies": "No",
+            "contract": "One year",
+            "paperless_billing": "No",
+            "payment_method": "Bank transfer (automatic)",
+            "monthly_charges": 20.5,
+            "total_charges": 492.0,
+            "cltv": 2900.0,
+        },
+        {
+            "gender": "Female",
+            "senior_citizen": "No",
+            "partner": "No",
+            "dependents": "Yes",
+            "tenure_months": 12.0,
+            "phone_service": "No",
+            "multiple_lines": "No",
+            "internet_service": "DSL",
+            "online_security": "Yes",
+            "online_backup": "No",
+            "device_protection": "No",
+            "tech_support": "Yes",
+            "streaming_tv": "No",
+            "streaming_movies": "No",
+            "contract": "Month-to-month",
+            "paperless_billing": "Yes",
+            "payment_method": "Mailed check",
+            "monthly_charges": 35.25,
+            "total_charges": 423.0,
+            "cltv": 2500.0,
+        },
+    ],
+)
+def test_decode_encoded_row_to_profile_roundtrip(profile) -> None:
+    """Verify decoding a 27-feature encoded row restores the exact human-readable raw profile."""
+    from final_project.dashboard.state import decode_encoded_row_to_profile
+    from final_project.serving.adapter import encode_raw_profile
+
+    encoded_row = encode_raw_profile(profile).iloc[0]
+    decoded = decode_encoded_row_to_profile(encoded_row)
+    assert decoded == profile
+
+
+def test_build_and_load_scored_holdout_cohort_synthetic(
+    tmp_path, synthetic_model_bundle_dir, synthetic_data_paths
+) -> None:
+    """Verify scored holdout cohort schema, descending sort, pos mapping, and cached loader."""
+    from final_project.dashboard.state import (
+        build_scored_holdout_cohort,
+        load_scored_holdout_cohort,
+    )
+    from final_project.domain import get_risk_playbook
+
+    _, _, processed_dir = synthetic_data_paths
+    missing_excel = tmp_path / "missing.xlsx"
+
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+
+    cohort_df, X_test, y_test, threshold = load_scored_holdout_cohort(
+        data_dir=str(processed_dir),
+        model_dir=str(synthetic_model_bundle_dir),
+        raw_excel_path=str(missing_excel),
+    )
+
+    expected_cols = [
+        "pos",
+        "customer_id",
+        "churn_prob",
+        "risk_tier",
+        "flagged",
+        "badge_color",
+        "playbook_title",
+        "playbook_summary",
+        "contract",
+        "internet_service",
+        "payment_method",
+        "tenure_months",
+        "monthly_charges",
+        "annual_value",
+        "cltv",
+        "tech_support",
+        "online_security",
+        "actual_churn",
+    ]
+    assert list(cohort_df.columns) == expected_cols
+    assert len(cohort_df) == len(X_test) == len(y_test)
+    assert threshold == pytest.approx(0.12)
+    assert cohort_df["churn_prob"].is_monotonic_decreasing
+    assert set(cohort_df["pos"].tolist()) == set(range(len(X_test)))
+
+    X_reset = X_test.reset_index(drop=True)
+    y_reset = y_test.reset_index(drop=True)
+    for _, row in cohort_df.iterrows():
+        pos = int(row["pos"])
+        pb = get_risk_playbook(row["risk_tier"])
+        assert row["badge_color"] == pb.badge_color
+        assert row["playbook_title"] == pb.action_title
+        assert row["playbook_summary"] == pb.action_summary
+        assert row["flagged"] == bool(row["churn_prob"] >= threshold)
+        assert row["monthly_charges"] == pytest.approx(float(X_reset.iloc[pos]["Monthly Charges"]))
+        assert row["annual_value"] == pytest.approx(round(float(row["monthly_charges"]) * 12.0, 2))
+        assert row["actual_churn"] == int(y_reset.iloc[pos])
+
+    # Direct build with same inputs matches cached loader
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    direct = build_scored_holdout_cohort(bundle, X_test, y_test, raw_excel_path=missing_excel)
+    pd.testing.assert_frame_equal(cohort_df, direct)
+
+
+def test_load_scored_holdout_cohort_real_canonical_personas() -> None:
+    """Verify real IBM CustomerID alignment includes canonical holdout personas when artifacts exist."""
+    from pathlib import Path
+
+    from final_project.dashboard.state import load_scored_holdout_cohort
+
+    raw_excel = Path("data/raw/Telco_customer_churn.xlsx")
+    model_path = Path("models/model.joblib")
+    features_path = Path("data/processed/X_features.csv")
+    if not (raw_excel.exists() and model_path.exists() and features_path.exists()):
+        pytest.skip("Real dataset or production model artifact not available")
+
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_scored_holdout_cohort.clear()
+
+    cohort_df, X_test, y_test, _ = load_scored_holdout_cohort()
+    assert len(cohort_df) == len(X_test) == len(y_test)
+    assert cohort_df["churn_prob"].is_monotonic_decreasing
+
+    ids = set(cohort_df["customer_id"])
+    for canonical_id in ("4873-ILOLJ", "2386-OWURY", "3831-YCPUO"):
+        assert canonical_id in ids
+
+
+def test_compute_grounded_holdout_roi_modes_bases_scaling_and_validation() -> None:
+    """Verify grounded holdout ROI engine across all targeting modes, value bases, scaling, and edge cases."""
+    from final_project.dashboard.state import GroundedROIResult, compute_grounded_holdout_roi
+
+    cohort_df = pd.DataFrame(
+        [
+            {"risk_tier": "High", "churn_prob": 0.80, "annual_value": 1000.0, "cltv": 4000.0},
+            {"risk_tier": "High", "churn_prob": 0.60, "annual_value": 500.0, "cltv": 3000.0},
+            {"risk_tier": "Medium", "churn_prob": 0.20, "annual_value": 600.0, "cltv": 2000.0},
+            {"risk_tier": "Low", "churn_prob": 0.05, "annual_value": 800.0, "cltv": 5000.0},
+        ]
+    )
+
+    # 1. high_only + annualized_revenue (default offer_cost=$20, save_rate=0.35, unscaled)
+    res_high = compute_grounded_holdout_roi(cohort_df)
+    assert isinstance(res_high, GroundedROIResult)
+    assert res_high.targeting_mode == "high_only"
+    assert res_high.value_basis == "annualized_revenue"
+    assert res_high.holdout_size == 4
+    assert res_high.scale_factor == pytest.approx(1.0)
+    assert res_high.targeted_count == 2
+    assert res_high.expected_churners_reached == pytest.approx(1.40)
+    assert res_high.expected_saves == pytest.approx(0.49)
+    assert res_high.gross_value_protected == pytest.approx(385.0)
+    assert res_high.campaign_cost == pytest.approx(40.0)
+    assert res_high.net_value_protected == pytest.approx(345.0)
+    assert res_high.net_roi_pct == pytest.approx(862.5)
+    assert res_high.gross_return_multiple == pytest.approx(9.625)
+
+    # 2. high_and_medium + cltv
+    res_med = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="high_and_medium",
+        value_basis="cltv",
+    )
+    assert res_med.targeted_count == 3
+    assert res_med.expected_churners_reached == pytest.approx(1.60)
+    assert res_med.expected_saves == pytest.approx(0.56)
+    assert res_med.gross_value_protected == pytest.approx(1890.0)
+    assert res_med.campaign_cost == pytest.approx(60.0)
+    assert res_med.net_value_protected == pytest.approx(1830.0)
+    assert res_med.net_roi_pct == pytest.approx(3050.0)
+    assert res_med.gross_return_multiple == pytest.approx(31.5)
+
+    # 3. top_k + scale_full_base=True (x5.0)
+    res_topk = compute_grounded_holdout_roi(
+        cohort_df,
+        targeting_mode="top_k",
+        top_k=1,
+        scale_full_base=True,
+        full_base_multiplier=5.0,
+    )
+    assert res_topk.scale_factor == pytest.approx(5.0)
+    assert res_topk.targeted_count == 5
+    assert res_topk.expected_churners_reached == pytest.approx(4.0)
+    assert res_topk.expected_saves == pytest.approx(1.4)
+    assert res_topk.gross_value_protected == pytest.approx(1400.0)
+    assert res_topk.campaign_cost == pytest.approx(100.0)
+    assert res_topk.net_value_protected == pytest.approx(1300.0)
+    assert res_topk.net_roi_pct == pytest.approx(1300.0)
+    assert res_topk.gross_return_multiple == pytest.approx(14.0)
+
+    # 4. Zero-targeted edge case
+    low_only = cohort_df[cohort_df["risk_tier"] == "Low"]
+    res_zero = compute_grounded_holdout_roi(low_only, targeting_mode="high_only")
+    assert res_zero.targeted_count == 0
+    assert res_zero.expected_churners_reached == 0.0
+    assert res_zero.expected_saves == 0.0
+    assert res_zero.gross_value_protected == 0.0
+    assert res_zero.campaign_cost == 0.0
+    assert res_zero.net_value_protected == 0.0
+    assert res_zero.net_roi_pct == 0.0
+    assert res_zero.gross_return_multiple == 0.0
+
+    # 5. Validation guards
+    with pytest.raises(ValueError, match="save_rate"):
+        compute_grounded_holdout_roi(cohort_df, save_rate=1.5)
+    with pytest.raises(ValueError, match="offer_cost"):
+        compute_grounded_holdout_roi(cohort_df, offer_cost=-5.0)
+    with pytest.raises(ValueError, match="targeting_mode"):
+        compute_grounded_holdout_roi(cohort_df, targeting_mode="all")
+    with pytest.raises(ValueError, match="value_basis"):
+        compute_grounded_holdout_roi(cohort_df, value_basis="monthly")
+    with pytest.raises(ValueError, match="top_k"):
+        compute_grounded_holdout_roi(cohort_df, targeting_mode="top_k", top_k=None)
+
+
 
 

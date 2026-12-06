@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 import logging
 import lzma
@@ -10,6 +12,7 @@ from pathlib import Path
 from pickle import UnpicklingError
 from typing import Any
 from urllib.parse import unquote, urlsplit
+import zipfile
 import zlib
 
 import numpy as np
@@ -23,6 +26,7 @@ from final_project.data import get_stratified_split, load_features_and_target
 from final_project.evaluation import compute_metrics_at_threshold
 from final_project.registry import ModelBundle
 from final_project.domain.cost import CostMatrix
+from final_project.domain.risk import get_risk_playbook
 
 logger = logging.getLogger(__name__)
 
@@ -277,3 +281,268 @@ def compute_holdout_financial_impact(
         "total_holdout_churners": int(np.sum(y_true == 1)),
         "total_holdout_samples": len(y_true),
     }
+
+
+def align_customer_ids(
+    row_indices: Sequence[int] | pd.Index,
+    raw_excel_path: Path | str = "data/raw/Telco_customer_churn.xlsx",
+) -> list[str]:
+    """Align positional row indices to IBM CustomerID values, with deterministic fallback."""
+    indices = list(row_indices)
+    fallback = [f"HOLDOUT-{i + 1:04d}" for i in range(len(indices))]
+    path = Path(raw_excel_path)
+    if not path.exists():
+        return fallback
+
+    try:
+        raw_df = pd.read_excel(path, usecols=["CustomerID"])
+        raw_ids = raw_df["CustomerID"]
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        logger.warning("Failed reading CustomerID column from %s: %s", path, exc)
+        return fallback
+
+    n_rows = len(raw_ids)
+    aligned: list[str] = []
+    for pos, idx in enumerate(indices):
+        int_idx = int(idx)
+        if 0 <= int_idx < n_rows:
+            aligned.append(str(raw_ids.iloc[int_idx]))
+        else:
+            aligned.append(f"HOLDOUT-{pos + 1:04d}")
+    return aligned
+
+
+def _flag_yes_no(row: pd.Series, col: str) -> str:
+    return "Yes" if float(row.get(col, 0.0)) >= 0.5 else "No"
+
+
+def decode_encoded_row_to_profile(row: pd.Series) -> dict[str, Any]:
+    """Decode a 27-feature numeric/one-hot row into human-readable raw customer attributes."""
+    if float(row.get("Internet Service_Fiber optic", 0.0)) >= 0.5:
+        internet_service = "Fiber optic"
+    elif float(row.get("Internet Service_DSL", 0.0)) >= 0.5:
+        internet_service = "DSL"
+    else:
+        internet_service = "No"
+
+    if float(row.get("Contract_Two year", 0.0)) >= 0.5:
+        contract = "Two year"
+    elif float(row.get("Contract_One year", 0.0)) >= 0.5:
+        contract = "One year"
+    else:
+        contract = "Month-to-month"
+
+    if float(row.get("Payment Method_Electronic check", 0.0)) >= 0.5:
+        payment_method = "Electronic check"
+    elif float(row.get("Payment Method_Bank transfer (automatic)", 0.0)) >= 0.5:
+        payment_method = "Bank transfer (automatic)"
+    elif float(row.get("Payment Method_Credit card (automatic)", 0.0)) >= 0.5:
+        payment_method = "Credit card (automatic)"
+    else:
+        payment_method = "Mailed check"
+
+    return {
+        "gender": "Male" if float(row.get("Gender", 0.0)) >= 0.5 else "Female",
+        "senior_citizen": _flag_yes_no(row, "Senior Citizen"),
+        "partner": _flag_yes_no(row, "Partner"),
+        "dependents": _flag_yes_no(row, "Dependents"),
+        "tenure_months": float(row.get("Tenure Months", 0.0)),
+        "phone_service": _flag_yes_no(row, "Phone Service"),
+        "multiple_lines": _flag_yes_no(row, "Multiple Lines"),
+        "internet_service": internet_service,
+        "online_security": _flag_yes_no(row, "Online Security"),
+        "online_backup": _flag_yes_no(row, "Online Backup"),
+        "device_protection": _flag_yes_no(row, "Device Protection"),
+        "tech_support": _flag_yes_no(row, "Tech Support"),
+        "streaming_tv": _flag_yes_no(row, "Streaming TV"),
+        "streaming_movies": _flag_yes_no(row, "Streaming Movies"),
+        "contract": contract,
+        "paperless_billing": _flag_yes_no(row, "Paperless Billing"),
+        "payment_method": payment_method,
+        "monthly_charges": float(row.get("Monthly Charges", 0.0)),
+        "total_charges": float(row.get("Total Charges", 0.0)),
+        "cltv": float(row.get("CLTV", 0.0)),
+    }
+
+
+def build_scored_holdout_cohort(
+    bundle: ModelBundle,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    *,
+    raw_excel_path: Path | str = "data/raw/Telco_customer_churn.xlsx",
+) -> pd.DataFrame:
+    """Score the holdout slice and assemble an operational triage table sorted by churn risk."""
+    risk_pred = bundle.predict_risk(X_test)
+    customer_ids = align_customer_ids(X_test.index, raw_excel_path=raw_excel_path)
+    X_reset = X_test.reset_index(drop=True)
+    y_reset = y_test.reset_index(drop=True)
+
+    records: list[dict[str, Any]] = []
+    for pos in range(len(X_reset)):
+        profile = decode_encoded_row_to_profile(X_reset.iloc[pos])
+        tier = str(risk_pred.risk_tiers[pos])
+        playbook = get_risk_playbook(tier)
+        monthly_charges = float(profile["monthly_charges"])
+        records.append(
+            {
+                "pos": pos,
+                "customer_id": customer_ids[pos],
+                "churn_prob": float(risk_pred.probabilities[pos]),
+                "risk_tier": tier,
+                "flagged": bool(risk_pred.predictions[pos] == 1),
+                "badge_color": playbook.badge_color,
+                "playbook_title": playbook.action_title,
+                "playbook_summary": playbook.action_summary,
+                "contract": profile["contract"],
+                "internet_service": profile["internet_service"],
+                "payment_method": profile["payment_method"],
+                "tenure_months": float(profile["tenure_months"]),
+                "monthly_charges": monthly_charges,
+                "annual_value": round(monthly_charges * 12.0, 2),
+                "cltv": float(profile["cltv"]),
+                "tech_support": profile["tech_support"],
+                "online_security": profile["online_security"],
+                "actual_churn": int(y_reset.iloc[pos]),
+            }
+        )
+
+    columns = [
+        "pos",
+        "customer_id",
+        "churn_prob",
+        "risk_tier",
+        "flagged",
+        "badge_color",
+        "playbook_title",
+        "playbook_summary",
+        "contract",
+        "internet_service",
+        "payment_method",
+        "tenure_months",
+        "monthly_charges",
+        "annual_value",
+        "cltv",
+        "tech_support",
+        "online_security",
+        "actual_churn",
+    ]
+    cohort_df = pd.DataFrame(records, columns=columns)
+    return cohort_df.sort_values(by="churn_prob", ascending=False, kind="mergesort").reset_index(
+        drop=True
+    )
+
+
+@st.cache_data(show_spinner=False)
+def load_scored_holdout_cohort(
+    data_dir: str = "data/processed",
+    model_dir: str = "models",
+    raw_excel_path: str = "data/raw/Telco_customer_churn.xlsx",
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, float]:
+    """Load, split, and score the production holdout cohort with caching."""
+    X, y, _ = load_clean_dataset(data_dir)
+    bundle = load_model_bundle(model_dir)
+    _, X_test, _, y_test = split_model_holdout(
+        X,
+        y,
+        test_samples=bundle.metadata.test_samples,
+        random_state=bundle.metadata.random_state,
+    )
+    cohort_df = build_scored_holdout_cohort(
+        bundle=bundle,
+        X_test=X_test,
+        y_test=y_test,
+        raw_excel_path=raw_excel_path,
+    )
+    return cohort_df, X_test, y_test, float(bundle.metadata.optimal_threshold)
+
+
+@dataclass(frozen=True)
+class GroundedROIResult:
+    """Expected-value retention ROI grounded on scored holdout accounts."""
+
+    targeting_mode: str
+    value_basis: str
+    holdout_size: int
+    scale_factor: float
+    targeted_count: int
+    expected_churners_reached: float
+    expected_saves: float
+    gross_value_protected: float
+    campaign_cost: float
+    net_value_protected: float
+    net_roi_pct: float
+    gross_return_multiple: float
+
+
+def compute_grounded_holdout_roi(
+    cohort_df: pd.DataFrame,
+    *,
+    targeting_mode: str = "high_only",
+    top_k: int | None = None,
+    save_rate: float = 0.35,
+    offer_cost: float | None = None,
+    value_basis: str = "annualized_revenue",
+    scale_full_base: bool = False,
+    full_base_multiplier: float = 5.0,
+) -> GroundedROIResult:
+    """Compute grounded expected-value retention ROI on a scored holdout cohort."""
+    if not (0.0 <= save_rate <= 1.0):
+        raise ValueError(f"save_rate must be between 0.0 and 1.0, got {save_rate!r}")
+
+    effective_offer_cost = CostMatrix().cost_fp if offer_cost is None else float(offer_cost)
+    if effective_offer_cost < 0.0:
+        raise ValueError(f"offer_cost must be >= 0.0, got {effective_offer_cost!r}")
+
+    if targeting_mode not in {"high_only", "high_and_medium", "top_k"}:
+        raise ValueError(
+            f"targeting_mode must be one of 'high_only', 'high_and_medium', 'top_k', got {targeting_mode!r}"
+        )
+
+    if value_basis not in {"annualized_revenue", "cltv"}:
+        raise ValueError(
+            f"value_basis must be 'annualized_revenue' or 'cltv', got {value_basis!r}"
+        )
+
+    if full_base_multiplier <= 0.0:
+        raise ValueError(f"full_base_multiplier must be > 0.0, got {full_base_multiplier!r}")
+
+    if targeting_mode == "high_only":
+        targeted = cohort_df[cohort_df["risk_tier"] == "High"]
+    elif targeting_mode == "high_and_medium":
+        targeted = cohort_df[cohort_df["risk_tier"].isin(["High", "Medium"])]
+    else:
+        if top_k is None or int(top_k) < 0:
+            raise ValueError(f"top_k must be a non-negative integer for targeting_mode='top_k', got {top_k!r}")
+        targeted = cohort_df.sort_values(by="churn_prob", ascending=False, kind="mergesort").head(
+            int(top_k)
+        )
+
+    value_col = "annual_value" if value_basis == "annualized_revenue" else "cltv"
+    scale_factor = float(full_base_multiplier) if scale_full_base else 1.0
+
+    probs = targeted["churn_prob"].to_numpy(dtype=float)
+    values = targeted[value_col].to_numpy(dtype=float)
+
+    expected_churners_reached = float(np.sum(probs) * scale_factor)
+    expected_saves = float(expected_churners_reached * save_rate)
+    gross_value_protected = float(np.sum(probs * save_rate * values) * scale_factor)
+    campaign_cost = float(len(targeted) * effective_offer_cost * scale_factor)
+    net_value_protected = gross_value_protected - campaign_cost
+    net_roi_pct = (net_value_protected / campaign_cost * 100.0) if campaign_cost > 0.0 else 0.0
+    gross_return_multiple = (gross_value_protected / campaign_cost) if campaign_cost > 0.0 else 0.0
+
+    return GroundedROIResult(
+        targeting_mode=targeting_mode,
+        value_basis=value_basis,
+        holdout_size=len(cohort_df),
+        scale_factor=scale_factor,
+        targeted_count=int(round(len(targeted) * scale_factor)),
+        expected_churners_reached=expected_churners_reached,
+        expected_saves=expected_saves,
+        gross_value_protected=gross_value_protected,
+        campaign_cost=campaign_cost,
+        net_value_protected=net_value_protected,
+        net_roi_pct=net_roi_pct,
+        gross_return_multiple=gross_return_multiple,
+    )
