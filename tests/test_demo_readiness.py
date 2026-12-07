@@ -84,9 +84,6 @@ def demo_api_client(
     for env_var in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY"):
         monkeypatch.delenv(env_var, raising=False)
 
-    app.state.bundle = production_bundle
-    app.state.explainer = production_explainer
-    app.state.copilot_service = None
     try:
         with TestClient(app) as client:
             app.state.bundle = production_bundle
@@ -140,7 +137,7 @@ def test_pregenerated_demo_artifacts_exist_and_load_cleanly(production_bundle: M
     assert not drift_df.empty
 
     w7_metrics = json.loads(RETRAINED_W7_METRICS_PATH.read_text(encoding="utf-8"))
-    assert w7_metrics.get("week") == 7 or w7_metrics.get("retrain_week") == 7 or bool(w7_metrics)
+    assert w7_metrics["week"] == 7
 
     report_md = EVAL_REPORT_MD_PATH.read_text(encoding="utf-8")
     assert report_md.strip(), "reports/evaluation_report.md must be non-empty"

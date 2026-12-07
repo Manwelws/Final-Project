@@ -240,7 +240,7 @@ Service title: `"Customer Churn Prediction API"` (`version="1.0.0"`). Reads arti
 Triggered on `push` and `pull_request` targeting `master`. Single job `test-and-build` on `ubuntu-latest` (`uv` + Python 3.14):
 1. `uv sync --frozen`
 2. `uv run ruff check .` (rules `E4`, `E7`, `E9`, `F` in `pyproject.toml`)
-3. `uv run pytest -q` (`276` hermetic tests across `27` `tests/test_*.py` files, including `tests/test_demo_readiness.py`)
+3. `uv run pytest -q` (`277` hermetic tests across `27` `tests/test_*.py` files, including `tests/test_demo_readiness.py`)
 4. `docker build -t churnops:ci .`
 
 ---
