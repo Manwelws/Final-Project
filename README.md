@@ -540,7 +540,7 @@ All candidate model families were benchmarked across **5-Fold Stratified Cross-V
 | 16 | XGBoost | Balanced (`scale_pos_weight`) | 0.8379 ± 0.0093 | 0.6431 ± 0.0249 |
 | 17 | K-Nearest Neighbors (Scaled) | Native Unweighted | 0.8329 ± 0.0088 | 0.5878 ± 0.0230 |
 
-*Note: `churn benchmark --all` emits 17 rows across all 9 candidate families; `MLPClassifier` lacks a `class_weight` parameter (see [GLOSSARY.md](GLOSSARY.md)), so Rank 11 and Rank 12 both execute unweighted. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split. In the Streamlit dashboard's **Model benchmark** tab, the interactive **Train & Evaluate Candidate** panel also supports live in-memory training and side-by-side holdout comparison (ROC-AUC, PR-AUC, Brier Score, Optimal Cutoff, and Holdout Cost Savings) against the production champion without mutating disk artifacts.*
+*Note: `churn benchmark --all` emits 17 rows across all 9 candidate families; `MLPClassifier` lacks a `class_weight` parameter (see [GLOSSARY.md](GLOSSARY.md)), so Rank 11 and Rank 12 both execute unweighted. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split. In the Streamlit dashboard's **Model benchmark** tab, the interactive **Train & Evaluate Candidate** panel also supports live in-memory training and side-by-side holdout comparison (Holdout ROC-AUC, PR-AUC, Optimal Cutoff, Holdout Cost Savings, and Train Time) against the production champion without mutating disk artifacts.*
 
 ### Production Holdout Evaluation (1,409 Unseen Customers)
 

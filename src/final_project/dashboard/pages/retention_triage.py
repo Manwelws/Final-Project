@@ -12,7 +12,11 @@ import plotly.graph_objects as go
 from pydantic import ValidationError
 import streamlit as st
 
-from final_project.analytics import SHAPShiftEntry, WHAT_IF_LEVERS, WhatIfResult
+from final_project.analytics import (
+    WhatIfResult,
+    apply_what_if_overrides,
+    compute_top_shap_shifts,
+)
 from final_project.dashboard.copilot_drawer import (
     get_api_base_url,
     probe_api_connected,
@@ -140,38 +144,6 @@ def explain_customer_via_api_or_local(
     return explain_customer_instance(bundle.model, row_encoded, explainer=explainer)
 
 
-def _compute_top_shap_shifts(
-    before_explanation: CustomerExplanation,
-    after_explanation: CustomerExplanation,
-    top_k_shifts: int,
-) -> list[SHAPShiftEntry]:
-    """Compute top-k signed parent-feature SHAP shifts between before and after explanations."""
-    before_map: dict[str, float] = {}
-    for feat, val in before_explanation.risk_drivers:
-        before_map[feat] = before_map.get(feat, 0.0) + float(val)
-    for feat, val in before_explanation.protective_factors:
-        before_map[feat] = before_map.get(feat, 0.0) + float(val)
-
-    after_map: dict[str, float] = {}
-    for feat, val in after_explanation.risk_drivers:
-        after_map[feat] = after_map.get(feat, 0.0) + float(val)
-    for feat, val in after_explanation.protective_factors:
-        after_map[feat] = after_map.get(feat, 0.0) + float(val)
-
-    all_features = sorted(set(before_map) | set(after_map))
-    shifts = [
-        SHAPShiftEntry(
-            feature=feat,
-            before_shap=before_map.get(feat, 0.0),
-            after_shap=after_map.get(feat, 0.0),
-            delta_shap=after_map.get(feat, 0.0) - before_map.get(feat, 0.0),
-        )
-        for feat in all_features
-    ]
-    shifts.sort(key=lambda entry: (-abs(entry.delta_shap), entry.feature))
-    return shifts[:top_k_shifts]
-
-
 def evaluate_what_if_via_api_or_local(
     base_profile: dict[str, Any],
     overrides: dict[str, Any],
@@ -189,10 +161,7 @@ def evaluate_what_if_via_api_or_local(
 
     if use_api:
         base_url = get_api_base_url(api_url)
-        modified_profile = dict(base_profile)
-        for lever in WHAT_IF_LEVERS:
-            if lever in overrides:
-                modified_profile[lever] = overrides[lever]
+        modified_profile = apply_what_if_overrides(base_profile, overrides)
 
         try:
             before_df = encode_raw_profile(base_profile)
@@ -241,8 +210,8 @@ def evaluate_what_if_via_api_or_local(
                         cutoff=cutoff,
                         before_explanation=resolved_before_exp,
                         after_explanation=after_exp,
-                        top_shap_shifts=_compute_top_shap_shifts(
-                            resolved_before_exp, after_exp, top_k_shifts
+                        top_shap_shifts=compute_top_shap_shifts(
+                            resolved_before_exp, after_exp, top_n=top_k_shifts
                         ),
                     )
         except (httpx.RequestError, ValidationError, ValueError, TypeError, KeyError) as exc:
