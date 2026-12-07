@@ -192,7 +192,7 @@ flowchart LR
 
 ## 4. CLI Entrypoints (`churn` / `final-project`)
 
-Defined in [`pyproject.toml`](../pyproject.toml) (`[project.scripts]`): `churn = "final_project.cli:main"` and `final-project = "final_project.cli:main"`. All 7 subcommands in [`cli.py`](../src/final_project/cli.py):
+Defined in [`pyproject.toml`](../pyproject.toml) (`[project.scripts]`): `churn = "final_project.cli:main"` and `final-project = "final_project.cli:main"`. All 8 subcommands in [`cli.py`](../src/final_project/cli.py):
 
 | Subcommand | Purpose | Flags & Defaults |
 |---|---|---|
@@ -202,6 +202,7 @@ Defined in [`pyproject.toml`](../pyproject.toml) (`[project.scripts]`): `churn =
 | `explain` | Generate global & local SHAP explanations and plots | `--data-dir` (`data/processed`), `--model-path` (`models/model.joblib`), `--output-dir` (`reports/figures`), `--max-samples` (`150`), `--random-state` (`42`) |
 | `dashboard` | Launch the 3-view top-navigation Streamlit Operations Dashboard | `--port` (`8501`), `--host` (`0.0.0.0`), `--headless` / `--no-headless` (default `True`) |
 | `serve` | Launch the FastAPI inference microservice via Uvicorn | `--port` (`8000`), `--host` (`0.0.0.0`), `--reload` (default `False`) |
+| `demo` | Launch FastAPI API and Streamlit Dashboard together with `.env` loading and `/ready` gate | `--host` (`127.0.0.1`), `--api-port` (`8000`), `--dashboard-port` (`8501`), `--ready-timeout` (`15.0`), `--headless` / `--no-headless` (default `True`) |
 | `simulate` | Run multi-week streaming drift & retraining simulation | `--n-weeks` (`8`), `--data-dir` (`data/processed`), `--models-dir` (`models`), `--no-save` (default `False`), `--random-state` (`42`) |
 
 ---
@@ -255,4 +256,4 @@ Each subsystem has a single accountable owner with clear interface boundaries:
 | **Person 3 — Domain & Explainability Lead** | Cost matrix, policies, holdout evaluation, SHAP & reporting | `src/final_project/domain/` (`cost.py`, `policies.py`, `risk.py`), `evaluation.py`, `explainability.py`, `reporting.py`, `reports/` | Provides `CostMatrix`, `DriftPolicy`, `RetrainingPolicy`, `classify_risk`, `optimize_threshold()`, `explain_customer_instance()`, and `EvaluationReport`. |
 | **Person 4 — Drift & Simulation Specialist** | PSI monitoring, sample decay & weekly simulator | `src/final_project/drift.py`, `src/final_project/simulation.py`, `notebooks/simulate_retraining.py`, `data/live/`, `data/reference/`, `data/drift/`, `models/retrained/` | Consumes production model artifact (`ADR 0001`), `DriftPolicy`, `RetrainingPolicy`; outputs `drift_metrics.csv` and `SimulationRunResults`. |
 | **Person 5 — MLOps & Serving Engineer** | Model registry, FastAPI microservice, Copilot backend, Docker & CI | `src/final_project/registry.py`, `src/final_project/serving/` (`schemas.py`, `adapter.py`, `api.py`), `src/final_project/copilot/` (`schemas.py`, `providers.py`, `tools.py`, `service.py`), `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml` | Owns `ModelBundle` SHA-256 verification, 6 REST endpoints (including `POST /chat` Operations & Retention Copilot), single-service containerization (`churn-api` / UID `10001`), and CI gates. |
-| **Person 6 — Dashboard & Integration Lead** | Streamlit UI, shared analytics, unified CLI, package facade & architecture docs | `src/final_project/cli.py`, `src/final_project/__init__.py`, `src/final_project/analytics.py`, `src/final_project/dashboard/` (`app.py`, `copilot_drawer.py`, `state.py`, `styles.py`, `pages/*`), `docs/architecture.md`, `GLOSSARY.md`, `AGENTS.md` | Wires all 7 CLI subcommands, the 3-view top-navigation dashboard (`Executive overview`, `Customer triage`, `Model & drift ops`) with the right-side Copilot drawer, and maintains end-to-end integration tests. |
+| **Person 6 — Dashboard & Integration Lead** | Streamlit UI, shared analytics, unified CLI, package facade & architecture docs | `src/final_project/cli.py`, `src/final_project/__init__.py`, `src/final_project/analytics.py`, `src/final_project/dashboard/` (`app.py`, `copilot_drawer.py`, `state.py`, `styles.py`, `pages/*`), `docs/architecture.md`, `GLOSSARY.md`, `AGENTS.md` | Wires all 8 CLI subcommands, the 3-view top-navigation dashboard (`Executive overview`, `Customer triage`, `Model & drift ops`) with the right-side Copilot drawer, and maintains end-to-end integration tests. |
