@@ -2787,6 +2787,227 @@ def test_copilot_header_controls_and_three_pages_wiring(
         assert opened_pages == [expected_page]
 
 
+def test_plotly_hovertemplate_polish_on_cost_curve_and_algorithm_box() -> None:
+    """Verify explicit human-readable hovertemplates on cost curve markers and algorithm box traces."""
+    from final_project.dashboard.pages.experiment_hub import generate_algorithm_comparison_box
+    from final_project.dashboard.pages.model_diagnostics import generate_cost_curve
+
+    y_true = np.array([0, 0, 1, 1, 0, 1, 0, 1])
+    y_prob = np.array([0.1, 0.2, 0.8, 0.9, 0.3, 0.7, 0.4, 0.85])
+
+    fig_cost = generate_cost_curve(y_true, y_prob, cost_fn=200.0, cost_fp=20.0, optimal_cutoff=0.25)
+    assert len(fig_cost.data) == 3
+    for trace in fig_cost.data:
+        assert trace.hovertemplate is not None and trace.hovertemplate.strip() != ""
+        assert "<extra></extra>" in trace.hovertemplate
+
+    trials_df = pd.DataFrame(
+        {
+            "tags.algorithm": ["lightgbm", "lightgbm", "xgboost", "xgboost"],
+            "metrics.cv_roc_auc": [0.842, 0.848, 0.835, 0.839],
+        }
+    )
+    fig_box = generate_algorithm_comparison_box(trials_df)
+    assert len(fig_box.data) >= 2
+    for trace in fig_box.data:
+        assert trace.hovertemplate is not None and trace.hovertemplate.strip() != ""
+        assert "<extra></extra>" in trace.hovertemplate
+
+
+def test_train_and_evaluate_candidate_in_memory_and_validation(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify train_and_evaluate_candidate fits in-memory, calibrates cutoff, and never writes disk artifacts."""
+    from sklearn.model_selection import train_test_split
+    from final_project.dashboard.pages.model_diagnostics import train_and_evaluate_candidate
+
+    monkeypatch.chdir(tmp_path)
+    _, _, processed_dir = synthetic_data_paths
+    X, y, _ = load_clean_dataset(str(processed_dir))
+
+    X_train_full, X_test, y_train_full, y_test = train_test_split(
+        X, y, test_size=0.20, stratify=y, random_state=42
+    )
+    X_train, X_val, y_train, y_val = train_test_split(
+        X_train_full, y_train_full, test_size=0.20, stratify=y_train_full, random_state=42
+    )
+
+    model_file = synthetic_model_bundle_dir / "model.joblib"
+    meta_file = synthetic_model_bundle_dir / "metadata.json"
+    model_bytes_before = model_file.read_bytes()
+    meta_bytes_before = meta_file.read_bytes()
+
+    with pytest.raises(ValueError, match="Unsupported"):
+        train_and_evaluate_candidate(
+            "mlp",
+            False,
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            X_test,
+            y_test,
+        )
+
+    for balanced, expected_strategy in ((True, "Balanced"), (False, "Unweighted")):
+        res = train_and_evaluate_candidate(
+            "logistic_regression",
+            balanced,
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            X_test,
+            y_test,
+            cost_matrix=CostMatrix(cost_fn=200.0, cost_fp=20.0),
+        )
+        assert res["algorithm"] == "logistic_regression"
+        assert res["balanced"] is balanced
+        assert res["imbalance_strategy"] == expected_strategy
+        assert 0.0 <= res["holdout_roc_auc"] <= 1.0
+        assert 0.0 <= res["pr_auc"] <= 1.0
+        assert 0.0 < res["optimal_cutoff"] < 1.0
+        assert isinstance(res["holdout_cost_savings"], float)
+        assert res["train_time_s"] >= 0.0
+        assert len(res["fpr"]) >= 2
+        assert len(res["fpr"]) == len(res["tpr"])
+        assert res["fpr"][0] == pytest.approx(0.0)
+        assert res["fpr"][-1] == pytest.approx(1.0)
+        assert res["tpr"][-1] == pytest.approx(1.0)
+
+    # Strictly in-memory: disk artifacts must remain untouched
+    assert model_file.read_bytes() == model_bytes_before
+    assert meta_file.read_bytes() == meta_bytes_before
+
+
+def test_generate_candidate_roc_overlay_styling_and_hovertemplates() -> None:
+    """Verify generate_candidate_roc_overlay returns a light-mode Plotly figure with champion + candidate traces."""
+    from final_project.dashboard.pages.model_diagnostics import generate_candidate_roc_overlay
+
+    candidates = [
+        {
+            "label": "Logistic Regression (Scaled) (Balanced)",
+            "holdout_roc_auc": 0.841,
+            "fpr": [0.0, 0.2, 0.5, 1.0],
+            "tpr": [0.0, 0.72, 0.88, 1.0],
+        },
+        {
+            "label": "LightGBM (Unweighted)",
+            "holdout_roc_auc": 0.836,
+            "fpr": [0.0, 0.25, 0.6, 1.0],
+            "tpr": [0.0, 0.70, 0.86, 1.0],
+        },
+    ]
+
+    fig = generate_candidate_roc_overlay(
+        champion_fpr=[0.0, 0.15, 0.45, 1.0],
+        champion_tpr=[0.0, 0.75, 0.90, 1.0],
+        champion_auc=0.847,
+        champion_label="Production Champion (VotingClassifier)",
+        candidates=candidates,
+    )
+
+    assert isinstance(fig, go.Figure)
+    assert fig.layout.height == CHART_HEIGHT_WIDE
+    assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
+    assert fig.layout.plot_bgcolor == "rgba(0,0,0,0)"
+    # Champion + 2 candidates + Random Guess reference diagonal
+    assert len(fig.data) == 4
+    trace_names = [t.name for t in fig.data]
+    assert any("Production Champion" in name and "0.847" in name for name in trace_names)
+    assert any("Logistic Regression" in name and "0.841" in name for name in trace_names)
+    assert any("LightGBM" in name and "0.836" in name for name in trace_names)
+
+    # All non-diagonal traces must have explicit human-readable hovertemplates
+    for trace in fig.data[:-1]:
+        assert trace.hovertemplate is not None and trace.hovertemplate.strip() != ""
+        assert "<extra></extra>" in trace.hovertemplate
+
+
+def test_model_benchmark_live_candidate_eval_ui_and_clear(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify live in-memory Train & Evaluate Candidate controls, comparison table, ROC overlay, and Clear runs."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_clean_dataset, load_metadata, load_model_bundle
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+
+    model_bytes_before = (synthetic_model_bundle_dir / "model.joblib").read_bytes()
+    meta_bytes_before = (synthetic_model_bundle_dir / "metadata.json").read_bytes()
+
+    captured_alts: list[str] = []
+    real_dataframe = st.dataframe
+    real_plotly_chart = st.plotly_chart
+
+    def spy_dataframe(*args, **kwargs):
+        if kwargs.get("alt"):
+            captured_alts.append(str(kwargs["alt"]))
+        return real_dataframe(*args, **kwargs)
+
+    def spy_plotly_chart(*args, **kwargs):
+        if kwargs.get("alt"):
+            captured_alts.append(str(kwargs["alt"]))
+        return real_plotly_chart(*args, **kwargs)
+
+    monkeypatch.setattr(st, "dataframe", spy_dataframe)
+    monkeypatch.setattr(st, "plotly_chart", spy_plotly_chart)
+
+    at = AppTest.from_string(
+        "from final_project.dashboard.pages.model_diagnostics import render_model_benchmark_section\n"
+        "render_model_benchmark_section()"
+    ).run(timeout=15)
+    assert not at.exception
+    assert len(at.dataframe) == 0  # No candidate runs yet (leaderboard expander is closed)
+
+    train_btns = [b for b in at.button if b.key == "live_candidate_train_btn"]
+    clear_btns = [b for b in at.button if b.key == "live_candidate_clear_btn"]
+    assert len(train_btns) == 1
+    assert len(clear_btns) == 1
+
+    # Click Train & Evaluate (default logistic_regression)
+    captured_alts.clear()
+    train_btns[0].click().run(timeout=20)
+    assert not at.exception
+    assert len(at.session_state["live_candidate_runs"]) == 1
+    assert len(at.dataframe) == 1
+
+    comp_df = at.dataframe[0].value
+    expected_cols = [
+        "Model",
+        "Imbalance Strategy",
+        "Holdout ROC-AUC",
+        "PR-AUC",
+        "Optimal Cutoff τ",
+        "Holdout Cost Savings",
+        "Train Time",
+    ]
+    assert list(comp_df.columns) == expected_cols
+    assert len(comp_df) == 2  # Production Champion + 1 Candidate
+    assert any("Production Champion" in str(v) for v in comp_df["Model"])
+    assert any("ROC" in alt for alt in captured_alts)
+    assert any("comparison" in alt.lower() or "candidate" in alt.lower() for alt in captured_alts)
+
+    # Click Clear runs -> clears session_state and hides table
+    clear_btn = next(b for b in at.button if b.key == "live_candidate_clear_btn")
+    clear_btn.click().run(timeout=15)
+    assert not at.exception
+    assert at.session_state["live_candidate_runs"] == []
+    assert len(at.dataframe) == 0
+
+    # Disk artifacts remain untouched
+    assert (synthetic_model_bundle_dir / "model.joblib").read_bytes() == model_bytes_before
+    assert (synthetic_model_bundle_dir / "metadata.json").read_bytes() == meta_bytes_before
+
+
+
+
+
+
 
 
 

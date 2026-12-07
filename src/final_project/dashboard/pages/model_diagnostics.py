@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -15,6 +17,7 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
+from sklearn.model_selection import train_test_split
 import streamlit as st
 
 from final_project.dashboard.state import (
@@ -26,19 +29,188 @@ from final_project.dashboard.state import (
 )
 from final_project.dashboard.styles import (
     CHART_HEIGHT_COMPACT,
+    CHART_HEIGHT_WIDE,
     COLORS,
     format_auc,
     format_count,
+    format_currency_whole,
     format_prob,
     render_missing_model_error,
     render_page_header,
     style_plotly_figure,
 )
 from final_project.domain.cost import CostMatrix
-from final_project.evaluation import compute_metrics_at_threshold
-from final_project.models import BENCHMARK_ALL_ALGORITHMS, benchmark_candidates
+from final_project.evaluation import compute_metrics_at_threshold, optimize_threshold
+from final_project.models import (
+    BENCHMARK_ALL_ALGORITHMS,
+    CANDIDATE_ALGORITHM_SPECS,
+    benchmark_candidates,
+    compute_scale_pos_weight,
+    get_candidate_model,
+)
 
 logger = logging.getLogger(__name__)
+
+LIVE_CANDIDATE_ALGORITHMS: tuple[str, ...] = (
+    "logistic_regression",
+    "lightgbm",
+    "xgboost",
+    "random_forest",
+)
+
+_LIVE_ALGORITHM_DISPLAY_NAMES: dict[str, str] = {
+    spec.canonical_name: spec.display_name
+    for spec in CANDIDATE_ALGORITHM_SPECS
+    if spec.canonical_name in LIVE_CANDIDATE_ALGORITHMS
+}
+
+
+def train_and_evaluate_candidate(
+    algorithm: str,
+    balanced: bool,
+    X_train: pd.DataFrame,
+    y_train: pd.Series | np.ndarray,
+    X_val: pd.DataFrame,
+    y_val: pd.Series | np.ndarray,
+    X_test: pd.DataFrame,
+    y_test: pd.Series | np.ndarray,
+    *,
+    cost_matrix: CostMatrix | None = None,
+    random_state: int = 42,
+) -> dict[str, Any]:
+    """Fit a candidate classifier strictly in-memory, calibrate cutoff on validation, and evaluate on holdout."""
+    if algorithm not in LIVE_CANDIDATE_ALGORITHMS:
+        allowed = ", ".join(f"'{a}'" for a in LIVE_CANDIDATE_ALGORITHMS)
+        raise ValueError(f"Unsupported live candidate algorithm '{algorithm}'. Choose from {allowed}.")
+
+    resolved_cost = cost_matrix if cost_matrix is not None else CostMatrix()
+    y_train_series = y_train if isinstance(y_train, pd.Series) else pd.Series(y_train)
+    y_val_arr = np.asarray(y_val, dtype=int).ravel()
+    y_test_arr = np.asarray(y_test, dtype=int).ravel()
+
+    scale_pos_weight = compute_scale_pos_weight(y_train_series)
+    estimator = get_candidate_model(
+        algorithm,
+        balanced=balanced,
+        scale_pos_weight=scale_pos_weight,
+        random_state=random_state,
+    )
+
+    t0 = time.perf_counter()
+    estimator.fit(X_train, y_train_series)
+    train_time_s = float(time.perf_counter() - t0)
+
+    y_val_prob = np.asarray(estimator.predict_proba(X_val))[:, 1]
+    val_opt = optimize_threshold(
+        y_true=y_val_arr,
+        y_probs=y_val_prob,
+        cost_fn=resolved_cost.cost_fn,
+        cost_fp=resolved_cost.cost_fp,
+    )
+    optimal_cutoff = float(val_opt.cost_optimal_threshold)
+
+    y_test_prob = np.asarray(estimator.predict_proba(X_test))[:, 1]
+    holdout_roc_auc = float(roc_auc_score(y_test_arr, y_test_prob))
+    pr_auc = float(average_precision_score(y_test_arr, y_test_prob))
+    fpr, tpr, _ = roc_curve(y_test_arr, y_test_prob)
+
+    default_metrics = compute_metrics_at_threshold(
+        y_test_arr,
+        y_test_prob,
+        threshold=0.50,
+        cost_fn=resolved_cost.cost_fn,
+        cost_fp=resolved_cost.cost_fp,
+    )
+    optimal_metrics = compute_metrics_at_threshold(
+        y_test_arr,
+        y_test_prob,
+        threshold=optimal_cutoff,
+        cost_fn=resolved_cost.cost_fn,
+        cost_fp=resolved_cost.cost_fp,
+    )
+    holdout_cost_savings = float(resolved_cost.compute_net_savings(default_metrics.cost, optimal_metrics.cost))
+
+    display_name = _LIVE_ALGORITHM_DISPLAY_NAMES.get(algorithm, algorithm)
+    imbalance_strategy = "Balanced" if balanced else "Unweighted"
+
+    return {
+        "algorithm": algorithm,
+        "display_name": display_name,
+        "balanced": bool(balanced),
+        "imbalance_strategy": imbalance_strategy,
+        "label": f"{display_name} ({imbalance_strategy})",
+        "holdout_roc_auc": holdout_roc_auc,
+        "pr_auc": pr_auc,
+        "optimal_cutoff": optimal_cutoff,
+        "holdout_cost_savings": holdout_cost_savings,
+        "train_time_s": train_time_s,
+        "fpr": [float(v) for v in fpr],
+        "tpr": [float(v) for v in tpr],
+    }
+
+
+_CANDIDATE_OVERLAY_COLORS: tuple[str, ...] = (
+    COLORS["success"],
+    COLORS["warning"],
+    COLORS["violet"],
+    COLORS["danger"],
+    COLORS["cyan"],
+)
+
+
+def generate_candidate_roc_overlay(
+    champion_fpr: np.ndarray | list[float],
+    champion_tpr: np.ndarray | list[float],
+    champion_auc: float,
+    champion_label: str,
+    candidates: list[dict[str, Any]],
+    *,
+    height: int = CHART_HEIGHT_WIDE,
+) -> go.Figure:
+    """Generate light-mode overlaid ROC curves comparing the Production Champion against live candidates."""
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=list(champion_fpr),
+            y=list(champion_tpr),
+            mode="lines",
+            name=f"{champion_label} (AUC = {format_auc(champion_auc)})",
+            line=dict(color=COLORS["primary"], width=2.8),
+            hovertemplate=f"{champion_label}<br>FPR: %{{x:.3f}}<br>TPR: %{{y:.3f}}<extra></extra>",
+        )
+    )
+
+    for idx, candidate in enumerate(candidates):
+        color = _CANDIDATE_OVERLAY_COLORS[idx % len(_CANDIDATE_OVERLAY_COLORS)]
+        label = str(candidate.get("label") or candidate.get("display_name") or candidate.get("algorithm", "Candidate"))
+        auc_val = float(candidate["holdout_roc_auc"])
+        fig.add_trace(
+            go.Scatter(
+                x=list(candidate["fpr"]),
+                y=list(candidate["tpr"]),
+                mode="lines",
+                name=f"{label} (AUC = {format_auc(auc_val)})",
+                line=dict(color=color, width=2.2, dash="dash" if idx % 2 == 1 else "solid"),
+                hovertemplate=f"{label}<br>FPR: %{{x:.3f}}<br>TPR: %{{y:.3f}}<extra></extra>",
+            )
+        )
+
+    fig.add_trace(
+        go.Scatter(
+            x=[0, 1],
+            y=[0, 1],
+            mode="lines",
+            name="Random Guess (0.500)",
+            line=dict(color=COLORS["gray"], width=1.5, dash="dot"),
+            hoverinfo="skip",
+        )
+    )
+
+    fig.update_layout(title="Production Champion vs. Live Candidate ROC Overlay")
+    style_plotly_figure(fig, height=height)
+    fig.update_xaxes(title_text="False Positive Rate (FPR)")
+    fig.update_yaxes(title_text="True Positive Rate (Recall)")
+    return fig
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
@@ -232,6 +404,7 @@ def generate_cost_curve(
                 marker=dict(size=12, color=COLORS["success"], symbol="star"),
                 text=[f"τ = {optimal_cutoff:.2f} (${opt_m.cost:,.0f})"],
                 textposition="top right",
+                hovertemplate="Cost-Optimal Cutoff τ: %{x:.2f}<br>Expected Loss: $%{y:,.0f}<extra></extra>",
             )
         )
 
@@ -245,6 +418,7 @@ def generate_cost_curve(
             marker=dict(size=10, color=COLORS["danger"], symbol="x"),
             text=[f"0.50 (${def_m.cost:,.0f})"],
             textposition="top right",
+            hovertemplate="0.50 Reference Cutoff: %{x:.2f}<br>Expected Loss: $%{y:,.0f}<extra></extra>",
         )
     )
 
@@ -348,6 +522,182 @@ def generate_calibration_curve(
     return fig
 
 
+def _render_live_candidate_trainer(
+    *,
+    X_train_full: pd.DataFrame,
+    y_train_full: pd.Series,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    roc_score: float,
+    pr_score: float,
+    optimal_cutoff: float,
+    m_opt_cost: float,
+    active_algo: str,
+    champion_balanced: bool | None,
+    cost_matrix: CostMatrix,
+    random_state: int,
+) -> None:
+    """Render the interactive in-memory Train & Evaluate Candidate panel and comparison views."""
+    st.subheader("Train & Evaluate Candidate")
+    st.caption(
+        "Fit a candidate architecture strictly in-memory, calibrate its Cost-Optimal Cutoff on a "
+        "validation split, and compare against the Production Champion on the holdout partition "
+        "without modifying production artifacts."
+    )
+
+    st.session_state.setdefault("live_candidate_runs", [])
+
+    with st.container(border=True):
+        ctrl_algo, ctrl_imb, ctrl_run, ctrl_clear = st.columns(
+            [2.2, 2.0, 1.4, 1.0], vertical_alignment="bottom"
+        )
+        with ctrl_algo:
+            selected_algo = st.selectbox(
+                "Candidate algorithm",
+                options=list(LIVE_CANDIDATE_ALGORITHMS),
+                format_func=lambda a: _LIVE_ALGORITHM_DISPLAY_NAMES.get(a, a),
+                key="live_candidate_algorithm",
+                help="Fast candidate architectures supported for interactive in-memory training and holdout comparison.",
+            )
+        with ctrl_imb:
+            imbalance_choice = st.segmented_control(
+                "Imbalance Strategy",
+                options=["Balanced", "Unweighted"],
+                default="Balanced",
+                selection_mode="single",
+                key="live_candidate_imbalance_strategy",
+                help=(
+                    "Algorithmic class weighting (class_weight='balanced' or scale_pos_weight for XGBoost) "
+                    "vs. unweighted fit, preserving binary one-hot feature integrity."
+                ),
+            )
+        with ctrl_run:
+            run_clicked = st.button(
+                "Train & Evaluate",
+                type="primary",
+                icon=":material/play_arrow:",
+                width="stretch",
+                key="live_candidate_train_btn",
+            )
+        with ctrl_clear:
+            clear_clicked = st.button(
+                "Clear runs",
+                icon=":material/delete_sweep:",
+                width="stretch",
+                key="live_candidate_clear_btn",
+            )
+
+    if clear_clicked:
+        st.session_state["live_candidate_runs"] = []
+
+    if run_clicked:
+        balanced = imbalance_choice != "Unweighted"
+        X_tr, X_val, y_tr, y_val = train_test_split(
+            X_train_full,
+            y_train_full,
+            test_size=0.125,
+            stratify=y_train_full,
+            random_state=random_state,
+        )
+        display_name = _LIVE_ALGORITHM_DISPLAY_NAMES.get(selected_algo, selected_algo)
+        with st.spinner(f"Training {display_name} in memory…"):
+            result = train_and_evaluate_candidate(
+                selected_algo,
+                balanced,
+                X_tr,
+                y_tr,
+                X_val,
+                y_val,
+                X_test,
+                y_test,
+                cost_matrix=cost_matrix,
+                random_state=random_state,
+            )
+
+        existing_runs: list[dict[str, Any]] = list(st.session_state["live_candidate_runs"])
+        replaced = False
+        for idx, prev in enumerate(existing_runs):
+            if prev["algorithm"] == result["algorithm"] and prev["balanced"] == result["balanced"]:
+                existing_runs[idx] = result
+                replaced = True
+                break
+        if not replaced:
+            existing_runs.append(result)
+        st.session_state["live_candidate_runs"] = existing_runs
+
+    candidate_runs: list[dict[str, Any]] = list(st.session_state["live_candidate_runs"])
+    if not candidate_runs:
+        return
+
+    champ_default = compute_metrics_at_threshold(
+        y_true,
+        y_prob,
+        threshold=0.50,
+        cost_fn=cost_matrix.cost_fn,
+        cost_fp=cost_matrix.cost_fp,
+    )
+    champ_savings = cost_matrix.compute_net_savings(champ_default.cost, m_opt_cost)
+    champ_imbalance = (
+        "Balanced"
+        if champion_balanced is True
+        else ("Unweighted" if champion_balanced is False else "Production")
+    )
+
+    rows = [
+        {
+            "Model": f"Production Champion ({active_algo})",
+            "Imbalance Strategy": champ_imbalance,
+            "Holdout ROC-AUC": format_auc(roc_score),
+            "PR-AUC": format_auc(pr_score),
+            "Optimal Cutoff τ": f"{optimal_cutoff:.2f}",
+            "Holdout Cost Savings": format_currency_whole(champ_savings),
+            "Train Time": "Production",
+        }
+    ]
+    for run in candidate_runs:
+        rows.append(
+            {
+                "Model": run["display_name"],
+                "Imbalance Strategy": run["imbalance_strategy"],
+                "Holdout ROC-AUC": format_auc(run["holdout_roc_auc"]),
+                "PR-AUC": format_auc(run["pr_auc"]),
+                "Optimal Cutoff τ": f"{run['optimal_cutoff']:.2f}",
+                "Holdout Cost Savings": format_currency_whole(run["holdout_cost_savings"]),
+                "Train Time": f"{run['train_time_s']:.2f}s",
+            }
+        )
+
+    st.markdown("##### Production Champion vs. Candidate")
+    st.dataframe(
+        pd.DataFrame(rows),
+        hide_index=True,
+        width="stretch",
+        alt=(
+            "Production Champion vs. live in-memory candidate comparison on Holdout ROC-AUC, "
+            "PR-AUC, Optimal Cutoff, Holdout Cost Savings, and Train Time"
+        ),
+    )
+
+    champ_fpr, champ_tpr, _ = roc_curve(y_true, y_prob)
+    fig_overlay = generate_candidate_roc_overlay(
+        champion_fpr=champ_fpr,
+        champion_tpr=champ_tpr,
+        champion_auc=roc_score,
+        champion_label=f"Production Champion ({active_algo})",
+        candidates=candidate_runs,
+    )
+    st.plotly_chart(
+        fig_overlay,
+        width="stretch",
+        alt=(
+            f"Overlaid holdout ROC curves comparing Production Champion ({active_algo}) "
+            f"with {len(candidate_runs)} live candidate run(s)"
+        ),
+    )
+
+
 def render_model_benchmark_section() -> None:
     """Render the Model Benchmark & Evaluation Diagnostics section."""
     try:
@@ -365,7 +715,7 @@ def render_model_benchmark_section() -> None:
 
     random_state = bundle.metadata.random_state
     test_samples = bundle.metadata.test_samples
-    _, X_test, _, y_test = split_model_holdout(
+    X_train_full, X_test, y_train_full, y_test = split_model_holdout(
         X, y, test_samples=test_samples, random_state=random_state
     )
     y_prob = bundle.predict_proba(X_test)
@@ -467,6 +817,23 @@ def render_model_benchmark_section() -> None:
                         width="stretch",
                         alt="5-fold cross-validation ROC-AUC and PR-AUC scores by candidate algorithm and class weighting",
                     )
+
+    _render_live_candidate_trainer(
+        X_train_full=X_train_full,
+        y_train_full=y_train_full,
+        X_test=X_test,
+        y_test=y_test,
+        y_true=y_true,
+        y_prob=y_prob,
+        roc_score=roc_score,
+        pr_score=pr_score,
+        optimal_cutoff=optimal_cutoff,
+        m_opt_cost=m_opt.cost,
+        active_algo=active_algo,
+        champion_balanced=bundle.metadata.balanced,
+        cost_matrix=cost_matrix,
+        random_state=random_state,
+    )
 
     # Interactive Diagnostic Curves
     st.subheader(f"Holdout Evaluation Curves (N = {format_count(len(y_test))})")
