@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-251%2F251%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-269%2F269%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -540,7 +540,7 @@ All candidate model families were benchmarked across **5-Fold Stratified Cross-V
 | 16 | XGBoost | Balanced (`scale_pos_weight`) | 0.8379 ± 0.0093 | 0.6431 ± 0.0249 |
 | 17 | K-Nearest Neighbors (Scaled) | Native Unweighted | 0.8329 ± 0.0088 | 0.5878 ± 0.0230 |
 
-*Note: `churn benchmark --all` emits 17 rows across all 9 candidate families; `MLPClassifier` lacks a `class_weight` parameter (see [GLOSSARY.md](GLOSSARY.md)), so Rank 11 and Rank 12 both execute unweighted. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split.*
+*Note: `churn benchmark --all` emits 17 rows across all 9 candidate families; `MLPClassifier` lacks a `class_weight` parameter (see [GLOSSARY.md](GLOSSARY.md)), so Rank 11 and Rank 12 both execute unweighted. The production artifact is a `RandomForestClassifier` refit on train+validation (80%) with the cost-optimal cutoff `0.10` calibrated on the 10% validation split. In the Streamlit dashboard's **Model benchmark** tab, the interactive **Train & Evaluate Candidate** panel also supports live in-memory training and side-by-side holdout comparison (Holdout ROC-AUC, PR-AUC, Optimal Cutoff, Holdout Cost Savings, and Train Time) against the production champion without mutating disk artifacts.*
 
 ### Production Holdout Evaluation (1,409 Unseen Customers)
 
@@ -579,6 +579,7 @@ Simulates production streaming conditions over an 8-week horizon with realistic 
 - **Trigger Timeline & Recovery**: Zero false pre-drift retrains occur; retraining triggers at **Week 7** (`recent AUC 0.7720 < best 0.8587 - 0.05`). At **Week 8**, the retrained model recovers to **`0.8358` `Live AUC`** vs **`0.8122`** for the frozen `never_retrain_auc_live` baseline (+0.0236 AUC), while `never_retrain_auc_reference` holds flat at **`0.8308` AUC** on static reference.
 - **Exponential Sample Decay**: Applies recency weight $w = 0.85^{\text{weeks\_old}}$ during retraining, preventing stale data from diluting recent drift patterns.
 - **Artifacts**: Retrained checkpoints and metadata are exported to `models/retrained/week_N/` (week 7).
+- **Interactive In-Memory Tuning**: In the Streamlit dashboard's **Drift & retraining** tab, the **Simulation settings** popover lets operators adjust `drift_start_week`, `auc_drop_threshold`, and `sample_decay_rate` and execute `run_simulation(..., save_artifacts=False)` in memory with one-click reset to the committed run (strictly non-mutating on disk artifacts).
 
 ---
 
@@ -597,9 +598,21 @@ cd "Final Project"
 uv sync
 ```
 
-### 2. Launch the Streamlit Operations Dashboard
+### 2. Launch Full Local Demo (FastAPI + Dashboard — Recommended)
 
-The dashboard provides a unified light-mode 3-view top-navigation workspace (**Executive overview**, **Customer triage**, and **Model & drift ops**):
+Launch both the FastAPI inference service and the Streamlit Operations Dashboard in one command:
+
+```bash
+uv run churn demo
+```
+
+`churn demo` automatically loads `.env` (without overriding existing shell environment variables), starts Uvicorn on port `8000`, waits for `GET /ready` to report healthy, wires `CHURN_API_URL` into the Streamlit child process on port `8501`, and cleanly terminates both processes on `Ctrl+C` or exit. Open **`http://localhost:8501`** (Dashboard) and **`http://localhost:8000/docs`** (Swagger API).
+
+### 3. Launch the Streamlit Operations Dashboard (Standalone or Connected)
+
+The dashboard provides a unified light-mode 3-view top-navigation workspace (**Executive overview**, **Customer triage**, and **Model & drift ops**) with a top-header **`API Connected`** / **`Standalone`** status pill:
+- When FastAPI is reachable at `CHURN_API_URL` (default `http://127.0.0.1:8000`), **Customer triage** routes live scoring (`POST /predict`) and SHAP explanations (`POST /explain`) and the **Operations & Retention Copilot** routes turns (`POST /chat`) through FastAPI.
+- When FastAPI is offline, the dashboard displays **`Standalone`** and transparently falls back to in-process execution with zero error banners.
 
 ```bash
 # Launch via CLI subcommand
@@ -610,7 +623,7 @@ uv run streamlit run src/final_project/dashboard/app.py
 ```
 Open **`http://localhost:8501`** in your browser.
 
-### 3. Launch the FastAPI Prediction Service
+### 4. Launch the FastAPI Prediction Service
 
 ```bash
 # Start FastAPI REST API via CLI subcommand
@@ -621,7 +634,7 @@ uv run uvicorn final_project.serving.api:app --host 0.0.0.0 --port 8000 --reload
 ```
 Interactive Swagger API documentation is available at **`http://localhost:8000/docs`**.
 
-### 4. Run via Docker Compose
+### 5. Run via Docker Compose
 
 ```bash
 # Build and run containerized service
@@ -629,17 +642,17 @@ docker-compose up --build
 ```
 The REST API will be accessible on port `8000` with automated container healthcheck probes.
 
-### 5. Run Retraining Simulation
+### 6. Run Retraining Simulation
 
 ```bash
 # Run 8-week streaming retraining pipeline
 uv run python notebooks/simulate_retraining.py
 ```
 
-### 6. Run Automated Test Suite
+### 7. Run Automated Test Suite
 
 ```bash
-# Run all 251 automated tests
+# Run all 269 automated tests
 uv run pytest -q
 ```
 
@@ -671,6 +684,9 @@ uv run churn serve --port 8000 --host 0.0.0.0
 
 # 7. Launch interactive Streamlit Operations Dashboard
 uv run churn dashboard --port 8501 --host 0.0.0.0
+
+# 8. Launch FastAPI + Streamlit Dashboard together (.env loader, /ready gate, CHURN_API_URL wiring, clean teardown)
+uv run churn demo --api-port 8000 --dashboard-port 8501
 ```
 
 ---
@@ -762,7 +778,7 @@ ChurnOps includes a grounded, read-only **Operations & Retention Copilot** expos
 │       ├── styles.py             # Light-mode design tokens & formatters
 │       ├── state.py              # Cached loaders, ROI & What-If engine
 │       └── pages/                # Executive overview, Customer triage, Model & drift ops
-├── tests/                        # 251 automated pytest test cases across 26 modules
+├── tests/                        # 269 automated pytest test cases across 26 modules
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
 │   ├── presentation.md           # Slide deck & defense runbook

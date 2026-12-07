@@ -1727,6 +1727,10 @@ def test_evaluate_what_if_scenario_immutability_validation_and_shap_shifts(
 ) -> None:
     """Verify 5-lever What-If engine immutability, non-lever filtering, validation, and top-k SHAP shifts."""
     from copy import deepcopy
+    from final_project.analytics import (
+        apply_what_if_overrides,
+        compute_top_shap_shifts,
+    )
     from final_project.dashboard.state import (
         SHAPShiftEntry,
         WHAT_IF_LEVERS,
@@ -1815,6 +1819,21 @@ def test_evaluate_what_if_scenario_immutability_validation_and_shap_shifts(
     assert abs_deltas == sorted(abs_deltas, reverse=True)
     for entry in res_save.top_shap_shifts:
         assert entry.delta_shap == pytest.approx(entry.after_shap - entry.before_shap)
+    assert (
+        compute_top_shap_shifts(res_save.before_explanation, res_save.after_explanation, top_n=3)
+        == res_save.top_shap_shifts
+    )
+    with pytest.raises(ValueError, match="top_n"):
+        compute_top_shap_shifts(res_save.before_explanation, res_save.after_explanation, top_n=-1)
+
+    applied = apply_what_if_overrides(
+        base_profile,
+        {"contract": "One year", "monthly_charges": 80, "tenure_months": 99.0},
+    )
+    assert applied["contract"] == "One year"
+    assert applied["monthly_charges"] == 80.0
+    assert applied["tenure_months"] == base_profile["tenure_months"]
+    assert base_profile == snapshot
 
     # 3. Canonical lever validation errors
     with pytest.raises(ValueError, match="contract"):
@@ -2787,9 +2806,962 @@ def test_copilot_header_controls_and_three_pages_wiring(
         assert opened_pages == [expected_page]
 
 
+def test_run_and_clear_in_memory_simulation_helpers(tmp_path, monkeypatch) -> None:
+    """Verify in-memory simulation helper passes custom SimulationConfig with save_artifacts=False and reset clears state."""
+    from final_project.dashboard.pages import drift_monitor
+    from final_project.simulation import SimulationConfig, SimulationRunResults
+
+    monkeypatch.chdir(tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_run_simulation(*, config=None, save_artifacts: bool = True, verbose: bool = True, **kwargs):
+        captured["config"] = config
+        captured["save_artifacts"] = save_artifacts
+        captured["verbose"] = verbose
+        return SimulationRunResults(
+            drift_metrics=pd.DataFrame([{"week": 1, "retrained": False}]),
+            retrained_weeks=[],
+            final_never_retrain_auc=0.83,
+            final_retrain_auc_recent=0.84,
+            artifacts_saved=False,
+            final_never_retrain_auc_live=0.81,
+            psi_matrix=pd.DataFrame({"Week 1": [0.02]}, index=["Tenure Months"]),
+        )
+
+    monkeypatch.setattr(drift_monitor, "run_simulation", fake_run_simulation)
+
+    result, cfg = drift_monitor.run_in_memory_simulation(
+        sample_decay_rate=0.70,
+        auc_drop_threshold=0.03,
+        drift_start_week=4,
+    )
+
+    assert captured["save_artifacts"] is False
+    assert captured["verbose"] is False
+    assert isinstance(captured["config"], SimulationConfig)
+    assert cfg.sample_decay_rate == pytest.approx(0.70)
+    assert cfg.auc_drop_threshold == pytest.approx(0.03)
+    assert cfg.drift_start_week == 4
+    assert result.artifacts_saved is False
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "models").exists()
+
+    state: dict[str, object] = {
+        "in_memory_drift_result": result,
+        "in_memory_drift_config": cfg,
+        drift_monitor.SIM_DECAY_RATE_KEY: 0.70,
+        drift_monitor.SIM_AUC_TOLERANCE_KEY: 0.03,
+        drift_monitor.SIM_DRIFT_ONSET_KEY: 4,
+    }
+    drift_monitor.clear_in_memory_simulation(state)
+    defaults = SimulationConfig()
+    assert "in_memory_drift_result" not in state
+    assert "in_memory_drift_config" not in state
+    assert state[drift_monitor.SIM_DECAY_RATE_KEY] == pytest.approx(defaults.sample_decay_rate)
+    assert state[drift_monitor.SIM_AUC_TOLERANCE_KEY] == pytest.approx(defaults.auc_drop_threshold)
+    assert state[drift_monitor.SIM_DRIFT_ONSET_KEY] == defaults.drift_start_week
 
 
+def test_plotly_hovertemplate_polish_on_cost_curve_and_algorithm_box() -> None:
+    """Verify explicit human-readable hovertemplates on cost curve markers and algorithm box traces."""
+    from final_project.dashboard.pages.experiment_hub import generate_algorithm_comparison_box
+    from final_project.dashboard.pages.model_diagnostics import generate_cost_curve
+
+    y_true = np.array([0, 0, 1, 1, 0, 1, 0, 1])
+    y_prob = np.array([0.1, 0.2, 0.8, 0.9, 0.3, 0.7, 0.4, 0.85])
+
+    fig_cost = generate_cost_curve(y_true, y_prob, cost_fn=200.0, cost_fp=20.0, optimal_cutoff=0.25)
+    assert len(fig_cost.data) == 3
+    for trace in fig_cost.data:
+        assert trace.hovertemplate is not None and trace.hovertemplate.strip() != ""
+        assert "<extra></extra>" in trace.hovertemplate
+
+    trials_df = pd.DataFrame(
+        {
+            "tags.algorithm": ["lightgbm", "lightgbm", "xgboost", "xgboost"],
+            "metrics.cv_roc_auc": [0.842, 0.848, 0.835, 0.839],
+        }
+    )
+    fig_box = generate_algorithm_comparison_box(trials_df)
+    assert len(fig_box.data) >= 2
+    for trace in fig_box.data:
+        assert trace.hovertemplate is not None and trace.hovertemplate.strip() != ""
+        assert "<extra></extra>" in trace.hovertemplate
 
 
+def test_train_and_evaluate_candidate_in_memory_and_validation(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify train_and_evaluate_candidate fits in-memory, calibrates cutoff, and never writes disk artifacts."""
+    from sklearn.model_selection import train_test_split
+    from final_project.dashboard.pages.model_diagnostics import train_and_evaluate_candidate
+
+    monkeypatch.chdir(tmp_path)
+    _, _, processed_dir = synthetic_data_paths
+    X, y, _ = load_clean_dataset(str(processed_dir))
+
+    X_train_full, X_test, y_train_full, y_test = train_test_split(
+        X, y, test_size=0.20, stratify=y, random_state=42
+    )
+    X_train, X_val, y_train, y_val = train_test_split(
+        X_train_full, y_train_full, test_size=0.20, stratify=y_train_full, random_state=42
+    )
+
+    model_file = synthetic_model_bundle_dir / "model.joblib"
+    meta_file = synthetic_model_bundle_dir / "metadata.json"
+    model_bytes_before = model_file.read_bytes()
+    meta_bytes_before = meta_file.read_bytes()
+
+    with pytest.raises(ValueError, match="Unsupported"):
+        train_and_evaluate_candidate(
+            "mlp",
+            False,
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            X_test,
+            y_test,
+        )
+
+    for balanced, expected_strategy in ((True, "Balanced"), (False, "Unweighted")):
+        res = train_and_evaluate_candidate(
+            "logistic_regression",
+            balanced,
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            X_test,
+            y_test,
+            cost_matrix=CostMatrix(cost_fn=200.0, cost_fp=20.0),
+        )
+        assert res["algorithm"] == "logistic_regression"
+        assert res["balanced"] is balanced
+        assert res["imbalance_strategy"] == expected_strategy
+        assert 0.0 <= res["holdout_roc_auc"] <= 1.0
+        assert 0.0 <= res["pr_auc"] <= 1.0
+        assert 0.0 < res["optimal_cutoff"] < 1.0
+        assert isinstance(res["holdout_cost_savings"], float)
+        assert res["train_time_s"] >= 0.0
+        assert len(res["fpr"]) >= 2
+        assert len(res["fpr"]) == len(res["tpr"])
+        assert res["fpr"][0] == pytest.approx(0.0)
+        assert res["fpr"][-1] == pytest.approx(1.0)
+        assert res["tpr"][-1] == pytest.approx(1.0)
+
+    # Strictly in-memory: disk artifacts must remain untouched
+    assert model_file.read_bytes() == model_bytes_before
+    assert meta_file.read_bytes() == meta_bytes_before
 
 
+def test_generate_candidate_roc_overlay_styling_and_hovertemplates() -> None:
+    """Verify generate_candidate_roc_overlay returns a light-mode Plotly figure with champion + candidate traces."""
+    from final_project.dashboard.pages.model_diagnostics import generate_candidate_roc_overlay
+
+    candidates = [
+        {
+            "label": "Logistic Regression (Scaled) (Balanced)",
+            "holdout_roc_auc": 0.841,
+            "fpr": [0.0, 0.2, 0.5, 1.0],
+            "tpr": [0.0, 0.72, 0.88, 1.0],
+        },
+        {
+            "label": "LightGBM (Unweighted)",
+            "holdout_roc_auc": 0.836,
+            "fpr": [0.0, 0.25, 0.6, 1.0],
+            "tpr": [0.0, 0.70, 0.86, 1.0],
+        },
+    ]
+
+    fig = generate_candidate_roc_overlay(
+        champion_fpr=[0.0, 0.15, 0.45, 1.0],
+        champion_tpr=[0.0, 0.75, 0.90, 1.0],
+        champion_auc=0.847,
+        champion_label="Production Champion (VotingClassifier)",
+        candidates=candidates,
+    )
+
+    assert isinstance(fig, go.Figure)
+    assert fig.layout.height == CHART_HEIGHT_WIDE
+    assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
+    assert fig.layout.plot_bgcolor == "rgba(0,0,0,0)"
+    # Champion + 2 candidates + Random Guess reference diagonal
+    assert len(fig.data) == 4
+    trace_names = [t.name for t in fig.data]
+    assert any("Production Champion" in name and "0.847" in name for name in trace_names)
+    assert any("Logistic Regression" in name and "0.841" in name for name in trace_names)
+    assert any("LightGBM" in name and "0.836" in name for name in trace_names)
+
+    # All non-diagonal traces must have explicit human-readable hovertemplates
+    for trace in fig.data[:-1]:
+        assert trace.hovertemplate is not None and trace.hovertemplate.strip() != ""
+        assert "<extra></extra>" in trace.hovertemplate
+
+
+def test_model_benchmark_live_candidate_eval_ui_and_clear(
+    tmp_path, monkeypatch, synthetic_data_paths, synthetic_model_bundle_dir
+) -> None:
+    """Verify live in-memory Train & Evaluate Candidate controls, comparison table, ROC overlay, and Clear runs."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.state import load_clean_dataset, load_metadata, load_model_bundle
+
+    monkeypatch.chdir(tmp_path)
+    load_clean_dataset.clear()
+    load_model_bundle.clear()
+    load_metadata.clear()
+
+    model_bytes_before = (synthetic_model_bundle_dir / "model.joblib").read_bytes()
+    meta_bytes_before = (synthetic_model_bundle_dir / "metadata.json").read_bytes()
+
+    captured_alts: list[str] = []
+    real_dataframe = st.dataframe
+    real_plotly_chart = st.plotly_chart
+
+    def spy_dataframe(*args, **kwargs):
+        if kwargs.get("alt"):
+            captured_alts.append(str(kwargs["alt"]))
+        return real_dataframe(*args, **kwargs)
+
+    def spy_plotly_chart(*args, **kwargs):
+        if kwargs.get("alt"):
+            captured_alts.append(str(kwargs["alt"]))
+        return real_plotly_chart(*args, **kwargs)
+
+    monkeypatch.setattr(st, "dataframe", spy_dataframe)
+    monkeypatch.setattr(st, "plotly_chart", spy_plotly_chart)
+
+    at = AppTest.from_string(
+        "from final_project.dashboard.pages.model_diagnostics import render_model_benchmark_section\n"
+        "render_model_benchmark_section()"
+    ).run(timeout=15)
+    assert not at.exception
+    assert len(at.dataframe) == 0  # No candidate runs yet (leaderboard expander is closed)
+
+    train_btns = [b for b in at.button if b.key == "live_candidate_train_btn"]
+    clear_btns = [b for b in at.button if b.key == "live_candidate_clear_btn"]
+    assert len(train_btns) == 1
+    assert len(clear_btns) == 1
+
+    # Click Train & Evaluate (default logistic_regression)
+    captured_alts.clear()
+    train_btns[0].click().run(timeout=20)
+    assert not at.exception
+    assert len(at.session_state["live_candidate_runs"]) == 1
+    assert len(at.dataframe) == 1
+
+    comp_df = at.dataframe[0].value
+    expected_cols = [
+        "Model",
+        "Imbalance Strategy",
+        "Holdout ROC-AUC",
+        "PR-AUC",
+        "Optimal Cutoff τ",
+        "Holdout Cost Savings",
+        "Train Time",
+    ]
+    assert list(comp_df.columns) == expected_cols
+    assert len(comp_df) == 2  # Production Champion + 1 Candidate
+    assert any("Production Champion" in str(v) for v in comp_df["Model"])
+    assert any("ROC" in alt for alt in captured_alts)
+    assert any("comparison" in alt.lower() or "candidate" in alt.lower() for alt in captured_alts)
+
+    # Click Clear runs -> clears session_state and hides table
+    clear_btn = next(b for b in at.button if b.key == "live_candidate_clear_btn")
+    clear_btn.click().run(timeout=15)
+    assert not at.exception
+    assert at.session_state["live_candidate_runs"] == []
+    assert len(at.dataframe) == 0
+
+    # Disk artifacts remain untouched
+    assert (synthetic_model_bundle_dir / "model.joblib").read_bytes() == model_bytes_before
+    assert (synthetic_model_bundle_dir / "metadata.json").read_bytes() == meta_bytes_before
+
+
+def test_drift_monitor_simulation_settings_popover_rerun_and_reset(
+    tmp_path, monkeypatch, synthetic_simulation_artifacts, synthetic_reference_and_live
+) -> None:
+    """Verify Simulation settings popover overrides disk run in-memory, leaves disk untouched, and resets cleanly."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.pages import drift_monitor
+    from final_project.dashboard.state import (
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+    )
+    from final_project.simulation import SimulationRunResults
+
+    monkeypatch.chdir(tmp_path)
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+
+    drift_csv_path, _ = synthetic_simulation_artifacts
+    original_csv_bytes = Path(drift_csv_path).read_bytes()
+
+    captured_calls: list[dict[str, object]] = []
+    captured_timeline_onset: list[int | None] = []
+
+    orig_timeline = drift_monitor.generate_drift_timeline_chart
+
+    def spy_timeline(df, *, drift_start_week=None):
+        captured_timeline_onset.append(drift_start_week)
+        return orig_timeline(df, drift_start_week=drift_start_week)
+
+    custom_df = pd.DataFrame(
+        [
+            {
+                "week": w,
+                "n_labeled": 0 if w <= 2 else (w - 2) * 300,
+                "psi_mean": 0.01 if w < 4 else 0.21,
+                "psi_max": 0.04 if w < 4 else 2.60,
+                "psi_status": "Stable" if w < 4 else "Significant Shift (Drift Detected)",
+                "never_retrain_auc_live": None if w <= 2 else 0.80,
+                "retrain_model_auc_recent": None if w <= 2 else (0.76 if w == 6 else 0.85),
+                "best_retrain_auc": None if w <= 2 else 0.86,
+                "retrained": w == 6,
+                "trigger_reason": "performance decay" if w == 6 else "monitoring",
+            }
+            for w in range(1, 9)
+        ]
+    )
+    custom_psi = pd.DataFrame(
+        {f"Week {w}": [0.02 if w < 4 else 2.60] for w in range(1, 9)},
+        index=["Monthly Charges"],
+    )
+
+    def fake_run_simulation(*, config=None, save_artifacts: bool = True, verbose: bool = True, **kwargs):
+        captured_calls.append(
+            {"config": config, "save_artifacts": save_artifacts, "verbose": verbose}
+        )
+        return SimulationRunResults(
+            drift_metrics=custom_df,
+            retrained_weeks=[6],
+            final_never_retrain_auc=0.82,
+            final_retrain_auc_recent=0.85,
+            artifacts_saved=False,
+            final_never_retrain_auc_live=0.80,
+            psi_matrix=custom_psi,
+        )
+
+    monkeypatch.setattr(drift_monitor, "run_simulation", fake_run_simulation)
+    monkeypatch.setattr(drift_monitor, "generate_drift_timeline_chart", spy_timeline)
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+    assert not app.exception
+
+    # Locate the 3 Simulation settings sliders by key
+    decay_slider = app.slider(key=drift_monitor.SIM_DECAY_RATE_KEY)
+    tol_slider = app.slider(key=drift_monitor.SIM_AUC_TOLERANCE_KEY)
+    onset_slider = app.slider(key=drift_monitor.SIM_DRIFT_ONSET_KEY)
+    assert decay_slider.value == pytest.approx(0.85)
+    assert tol_slider.value == pytest.approx(0.05)
+    assert onset_slider.value == 5
+
+    # Verify glossary-compliant help tooltips (non-empty and zero banned terms)
+    for slider in (decay_slider, tol_slider, onset_slider):
+        help_text = (slider.help or "").lower()
+        assert help_text
+        for banned in ("feature drift", "data drift", "model decay", "label delay", "feedback delay", "expanding window", "sliding window"):
+            assert banned not in help_text
+
+    # Change all 3 knobs and click "Re-run simulation"
+    decay_slider.set_value(0.70)
+    tol_slider.set_value(0.03)
+    onset_slider.set_value(4)
+    rerun_btn = app.button(key="rerun_in_memory_sim")
+    assert rerun_btn.label == "Re-run simulation"
+    rerun_btn.click().run(timeout=10)
+    assert not app.exception
+
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["save_artifacts"] is False
+    assert captured_calls[0]["verbose"] is False
+    active_cfg = captured_calls[0]["config"]
+    assert active_cfg.sample_decay_rate == pytest.approx(0.70)
+    assert active_cfg.auc_drop_threshold == pytest.approx(0.03)
+    assert active_cfg.drift_start_week == 4
+
+    # In-memory override takes precedence over committed disk CSV
+    assert "in_memory_drift_result" in app.session_state
+    assert "in_memory_drift_config" in app.session_state
+    assert captured_timeline_onset[-1] == 4
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert "Week 6" in (trigger_metric.delta or "")
+    assert "0.03" in (trigger_metric.help or "")
+    assert any("in-memory" in c.value.lower() for c in app.caption)
+
+    # Disk artifacts remain completely untouched
+    assert Path(drift_csv_path).read_bytes() == original_csv_bytes
+
+    # Click "Reset to default" -> clears in-memory override and restores defaults & disk run
+    reset_btn = app.button(key="reset_in_memory_sim")
+    assert reset_btn.label == "Reset to default"
+    reset_btn.click().run(timeout=10)
+    assert not app.exception
+    assert "in_memory_drift_result" not in app.session_state
+    assert "in_memory_drift_config" not in app.session_state
+    assert app.slider(key=drift_monitor.SIM_DECAY_RATE_KEY).value == pytest.approx(0.85)
+    assert app.slider(key=drift_monitor.SIM_AUC_TOLERANCE_KEY).value == pytest.approx(0.05)
+    assert app.slider(key=drift_monitor.SIM_DRIFT_ONSET_KEY).value == 5
+    assert captured_timeline_onset[-1] == 5
+    restored_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert "Week 7" in (restored_metric.delta or "")
+    assert "0.05" in (restored_metric.help or "")
+
+
+def test_copilot_header_badge_copy_and_colors(monkeypatch) -> None:
+    """Verify Standalone tooltip copy, green API Connected badge, and zero error banner when offline."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import copilot_drawer
+
+    captured_badges: list[tuple[str, str | None, str | None]] = []
+    real_badge = st.badge
+
+    def spy_badge(label: str, *args, color=None, help=None, **kwargs):
+        captured_badges.append((label, color, help))
+        return real_badge(label, *args, color=color, help=help, **kwargs)
+
+    monkeypatch.setattr(st, "badge", spy_badge)
+
+    # Standalone mode (API offline): gray badge, exact Spec #91 tooltip, no error banner
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: False)
+    at_offline = AppTest.from_string(
+        "from final_project.dashboard.copilot_drawer import render_copilot_header_controls\n"
+        "render_copilot_header_controls('Customer triage')\n"
+    ).run(timeout=10)
+    assert not at_offline.exception
+    assert len(at_offline.error) == 0
+    assert captured_badges[-1] == (
+        "Standalone",
+        "gray",
+        "Running in-process fallback. Launch with 'uv run churn demo' to route through FastAPI.",
+    )
+
+    # API Connected mode: green badge, no error banner
+    captured_badges.clear()
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: True)
+    at_online = AppTest.from_string(
+        "from final_project.dashboard.copilot_drawer import render_copilot_header_controls\n"
+        "render_copilot_header_controls('Customer triage')\n"
+    ).run(timeout=10)
+    assert not at_online.exception
+    assert len(at_online.error) == 0
+    assert captured_badges[-1][0] == "API Connected"
+    assert captured_badges[-1][1] == "green"
+
+
+def test_explain_customer_via_api_or_local_and_fallbacks(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify dossier SHAP helper calls POST /explain when API connected and falls back silently."""
+    import httpx
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.pages.retention_triage import explain_customer_via_api_or_local
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.explainability import CustomerExplanation, explain_customer_instance
+    from final_project.serving.adapter import MODEL_FEATURE_NAMES, encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    row_encoded = encode_raw_profile(profile)
+    local_expected = explain_customer_instance(bundle.model, row_encoded, explainer=explainer)
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    # 1. API Connected (200 OK) -> uses POST /explain with 27-feature payload, skips local SHAP
+    posted: list[tuple[str, dict[str, object]]] = []
+    api_payload = {
+        "churn_probability": round(local_expected.churn_probability, 4),
+        "base_value": round(local_expected.base_value, 4),
+        "risk_drivers": [
+            {"parent_feature": f, "shap_impact": v} for f, v in local_expected.risk_drivers
+        ],
+        "protective_factors": [
+            {"parent_feature": f, "shap_impact": v} for f, v in local_expected.protective_factors
+        ],
+        "top_risk_driver": local_expected.risk_drivers[0][0] if local_expected.risk_drivers else None,
+        "top_protective_factor": (
+            local_expected.protective_factors[0][0] if local_expected.protective_factors else None
+        ),
+        "attribution_method": local_expected.attribution_method,
+    }
+
+    def fake_post_ok(url: str, *, json: dict[str, object], timeout: float):
+        posted.append((url, json))
+        return FakeResp(200, api_payload)
+
+    def fail_local(*args, **kwargs):
+        raise AssertionError("Local explain_customer_instance should not run when API succeeds")
+
+    monkeypatch.setattr(httpx, "post", fake_post_ok)
+    monkeypatch.setattr(retention_triage, "explain_customer_instance", fail_local)
+
+    res_api = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=True,
+        api_url="http://127.0.0.1:8000/",
+    )
+    assert isinstance(res_api, CustomerExplanation)
+    assert len(posted) == 1
+    assert posted[0][0] == "http://127.0.0.1:8000/explain"
+    assert set(posted[0][1]["features"].keys()) == set(MODEL_FEATURE_NAMES)  # type: ignore[union-attr]
+    assert res_api.churn_probability == pytest.approx(local_expected.churn_probability, abs=1e-4)
+    assert res_api.risk_drivers == local_expected.risk_drivers
+    assert res_api.protective_factors == local_expected.protective_factors
+
+    # Restore local explain_customer_instance for fallback checks
+    monkeypatch.setattr(retention_triage, "explain_customer_instance", explain_customer_instance)
+
+    # 2. HTTP RequestError -> silent fallback with parity
+    def fake_post_err(url: str, *, json: dict[str, object], timeout: float):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(httpx, "post", fake_post_err)
+    res_err = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_err.churn_probability == pytest.approx(local_expected.churn_probability)
+    assert res_err.risk_drivers == local_expected.risk_drivers
+    assert res_err.protective_factors == local_expected.protective_factors
+
+    # 3. HTTP 500 -> silent fallback with parity
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, *, json, timeout: FakeResp(500, {"detail": "internal error"}),
+    )
+    res_500 = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_500.churn_probability == pytest.approx(local_expected.churn_probability)
+    assert res_500.risk_drivers == local_expected.risk_drivers
+
+    # 4. Standalone (use_api=False) -> skips HTTP completely
+    def fail_if_http(*args, **kwargs):
+        raise AssertionError("httpx.post should not be called in Standalone mode")
+
+    monkeypatch.setattr(httpx, "post", fail_if_http)
+    res_standalone = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=False,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_standalone.churn_probability == pytest.approx(local_expected.churn_probability)
+    assert res_standalone.risk_drivers == local_expected.risk_drivers
+
+
+def test_evaluate_what_if_via_api_or_local_and_fallbacks(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify What-If helper calls POST /predict + POST /explain when API connected and falls back silently."""
+    import httpx
+    from final_project.analytics import WhatIfResult, evaluate_what_if_scenario
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.pages.retention_triage import evaluate_what_if_via_api_or_local
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.explainability import explain_customer_instance
+    from final_project.serving.adapter import MODEL_FEATURE_NAMES, encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    base_profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    overrides = {
+        "contract": "Two year",
+        "monthly_charges": 70.0,
+        "tech_support": "Yes",
+        "online_security": "Yes",
+        "payment_method": "Credit card (automatic)",
+    }
+    base_snapshot = dict(base_profile)
+    base_explanation = explain_customer_instance(
+        bundle.model, encode_raw_profile(base_profile), explainer=explainer
+    )
+    local_expected = evaluate_what_if_scenario(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+    )
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    predict_payload = {
+        "churn_probability": round(local_expected.after_prob, 4),
+        "churn_prediction": int(local_expected.after_prob >= local_expected.cutoff),
+        "risk_tier": local_expected.after_tier,
+        "threshold_applied": local_expected.cutoff,
+        "model_algorithm": bundle.metadata.algorithm or "TestModel",
+    }
+    explain_payload = {
+        "churn_probability": round(local_expected.after_explanation.churn_probability, 4),
+        "base_value": round(local_expected.after_explanation.base_value, 4),
+        "risk_drivers": [
+            {"parent_feature": f, "shap_impact": v}
+            for f, v in local_expected.after_explanation.risk_drivers
+        ],
+        "protective_factors": [
+            {"parent_feature": f, "shap_impact": v}
+            for f, v in local_expected.after_explanation.protective_factors
+        ],
+        "top_risk_driver": (
+            local_expected.after_explanation.risk_drivers[0][0]
+            if local_expected.after_explanation.risk_drivers
+            else None
+        ),
+        "top_protective_factor": (
+            local_expected.after_explanation.protective_factors[0][0]
+            if local_expected.after_explanation.protective_factors
+            else None
+        ),
+        "attribution_method": local_expected.after_explanation.attribution_method,
+    }
+
+    # 1. API Connected -> calls POST /predict and POST /explain with 27-feature payload
+    posted_urls: list[str] = []
+    posted_payloads: list[dict[str, object]] = []
+
+    def fake_post_ok(url: str, *, json: dict[str, object], timeout: float):
+        posted_urls.append(url)
+        posted_payloads.append(json)
+        if url.endswith("/predict"):
+            return FakeResp(200, predict_payload)
+        if url.endswith("/explain"):
+            return FakeResp(200, explain_payload)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    def fail_local_what_if(*args, **kwargs):
+        raise AssertionError("Local evaluate_what_if_scenario should not run when API succeeds")
+
+    monkeypatch.setattr(httpx, "post", fake_post_ok)
+    monkeypatch.setattr(retention_triage, "evaluate_what_if_scenario", fail_local_what_if)
+
+    res_api = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=True,
+        api_url="http://127.0.0.1:8000/",
+    )
+    assert isinstance(res_api, WhatIfResult)
+    assert base_profile == base_snapshot
+    assert posted_urls == ["http://127.0.0.1:8000/predict", "http://127.0.0.1:8000/explain"]
+    for payload in posted_payloads:
+        assert set(payload["features"].keys()) == set(MODEL_FEATURE_NAMES)  # type: ignore[union-attr]
+    assert res_api.before_prob == pytest.approx(local_expected.before_prob)
+    assert res_api.after_prob == pytest.approx(local_expected.after_prob, abs=1e-4)
+    assert res_api.delta_pp == pytest.approx(local_expected.delta_pp, abs=1e-2)
+    assert res_api.before_tier == local_expected.before_tier
+    assert res_api.after_tier == local_expected.after_tier
+    assert res_api.top_shap_shifts == local_expected.top_shap_shifts
+
+    # Restore local evaluate_what_if_scenario for fallback checks
+    monkeypatch.setattr(retention_triage, "evaluate_what_if_scenario", evaluate_what_if_scenario)
+
+    # 2. RequestError -> silent fallback with parity
+    def fake_post_err(url: str, *, json: dict[str, object], timeout: float):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(httpx, "post", fake_post_err)
+    res_err = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_err.after_prob == pytest.approx(local_expected.after_prob)
+    assert res_err.after_tier == local_expected.after_tier
+    assert res_err.top_shap_shifts == local_expected.top_shap_shifts
+
+    # 3. HTTP 500 on /explain (after 200 on /predict) -> silent fallback with parity
+    def fake_post_500_explain(url: str, *, json: dict[str, object], timeout: float):
+        if url.endswith("/predict"):
+            return FakeResp(200, predict_payload)
+        return FakeResp(500, {"detail": "shap failure"})
+
+    monkeypatch.setattr(httpx, "post", fake_post_500_explain)
+    res_500 = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_500.after_prob == pytest.approx(local_expected.after_prob)
+    assert res_500.top_shap_shifts == local_expected.top_shap_shifts
+
+    # 4. Standalone (use_api=False) -> skips HTTP completely
+    def fail_if_http(*args, **kwargs):
+        raise AssertionError("httpx.post should not be called in Standalone mode")
+
+    monkeypatch.setattr(httpx, "post", fail_if_http)
+    res_standalone = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=False,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_standalone.after_prob == pytest.approx(local_expected.after_prob)
+    assert res_standalone.after_tier == local_expected.after_tier
+    assert res_standalone.top_shap_shifts == local_expected.top_shap_shifts
+
+    # 5. API mode validates What-If overrides identically to local path before making any HTTP call
+    with pytest.raises(ValueError, match="contract"):
+        evaluate_what_if_via_api_or_local(
+            base_profile,
+            {"contract": "Three year"},
+            bundle=bundle,
+            base_explanation=base_explanation,
+            explainer=explainer,
+            top_k_shifts=3,
+            use_api=True,
+            api_url="http://127.0.0.1:8000",
+        )
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_via_api_or_local(
+            base_profile,
+            {"monthly_charges": -5.0},
+            bundle=bundle,
+            base_explanation=base_explanation,
+            explainer=explainer,
+            top_k_shifts=3,
+            use_api=True,
+            api_url="http://127.0.0.1:8000",
+        )
+
+
+def test_retention_triage_page_routes_through_api_when_connected_and_falls_back(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify render_retention_triage_page routes dossier /explain and What-If /predict + /explain when API connected."""
+    import httpx
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import copilot_drawer
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.explainability import explain_customer_instance
+    from final_project.serving.adapter import encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    X_test = encode_raw_profile(profile)
+    y_test = pd.Series([1], name="Churn Value")
+    cohort_df = pd.DataFrame(
+        [
+            {
+                "pos": 0,
+                "customer_id": "4873-ILOLJ",
+                "churn_prob": 0.71,
+                "risk_tier": "High",
+                "flagged": True,
+                "contract": "Month-to-month",
+                "internet_service": "Fiber optic",
+                "payment_method": "Electronic check",
+                "tenure_months": 12.0,
+                "monthly_charges": 90.00,
+                "cltv": 4200.0,
+                "tech_support": "No",
+                "online_security": "No",
+            }
+        ]
+    )
+
+    local_exp = explain_customer_instance(bundle.model, X_test, explainer=explainer)
+    local_risk = bundle.predict_risk(X_test)
+
+    monkeypatch.setattr(retention_triage, "load_scored_holdout_cohort", lambda: (cohort_df, X_test, y_test, 0.12))
+    monkeypatch.setattr(retention_triage, "load_model_bundle", lambda: bundle)
+    monkeypatch.setattr(retention_triage, "load_shap_explainer", lambda: explainer)
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: True)
+    monkeypatch.setattr(retention_triage, "probe_api_connected", lambda *a, **kw: True)
+    monkeypatch.setenv("CHURN_API_URL", "http://127.0.0.1:8123")
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    called_endpoints: list[str] = []
+
+    def fake_post(url: str, *, json: dict[str, object], timeout: float):
+        called_endpoints.append(url)
+        if url.endswith("/predict"):
+            return FakeResp(
+                200,
+                {
+                    "churn_probability": round(float(local_risk.probabilities[0]), 4),
+                    "churn_prediction": int(local_risk.predictions[0]),
+                    "risk_tier": str(local_risk.risk_tiers[0]),
+                    "threshold_applied": float(local_risk.threshold_applied),
+                    "model_algorithm": bundle.metadata.algorithm or "TestModel",
+                },
+            )
+        if url.endswith("/explain"):
+            return FakeResp(
+                200,
+                {
+                    "churn_probability": round(local_exp.churn_probability, 4),
+                    "base_value": round(local_exp.base_value, 4),
+                    "risk_drivers": [
+                        {"parent_feature": f, "shap_impact": v} for f, v in local_exp.risk_drivers
+                    ],
+                    "protective_factors": [
+                        {"parent_feature": f, "shap_impact": v}
+                        for f, v in local_exp.protective_factors
+                    ],
+                    "top_risk_driver": local_exp.risk_drivers[0][0] if local_exp.risk_drivers else None,
+                    "top_protective_factor": (
+                        local_exp.protective_factors[0][0] if local_exp.protective_factors else None
+                    ),
+                    "attribution_method": local_exp.attribution_method,
+                },
+            )
+        raise AssertionError(f"Unexpected endpoint: {url}")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()\n"
+    ).run(timeout=15)
+    assert not app.exception
+    assert called_endpoints == [
+        "http://127.0.0.1:8123/explain",
+        "http://127.0.0.1:8123/predict",
+        "http://127.0.0.1:8123/explain",
+    ]
+    assert any("2. Account dossier" in s.value for s in app.subheader)
+    assert len(app.dataframe) >= 2
+
+    # When API errors mid-session, page falls back silently with no exception
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, *, json, timeout: FakeResp(500, {"detail": "boom"}),
+    )
+    app_fallback = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()\n"
+    ).run(timeout=15)
+    assert not app_fallback.exception
+    assert any("2. Account dossier" in s.value for s in app_fallback.subheader)
+    assert len(app_fallback.dataframe) >= 2

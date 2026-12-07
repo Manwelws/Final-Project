@@ -6,11 +6,22 @@ from collections.abc import Sequence
 import logging
 from typing import Any
 
+import httpx
 import pandas as pd
 import plotly.graph_objects as go
+from pydantic import ValidationError
 import streamlit as st
 
-from final_project.dashboard.copilot_drawer import render_copilot_header_controls
+from final_project.analytics import (
+    WhatIfResult,
+    apply_what_if_overrides,
+    compute_top_shap_shifts,
+)
+from final_project.dashboard.copilot_drawer import (
+    get_api_base_url,
+    probe_api_connected,
+    render_copilot_header_controls,
+)
 from final_project.dashboard.state import (
     CONTRACT_OPTIONS,
     PAYMENT_METHOD_OPTIONS,
@@ -39,6 +50,7 @@ from final_project.domain.risk import HIGH_RISK_THRESHOLD, get_risk_playbook
 from final_project.explainability import CustomerExplanation, explain_customer_instance
 from final_project.registry import ModelBundle
 from final_project.serving.adapter import encode_raw_profile
+from final_project.serving.schemas import CustomerExplainResponse, SinglePredictionResponse
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +92,138 @@ def score_customer_profile(
         str(risk_pred.risk_tiers[0]),
         float(risk_pred.threshold_applied),
         encoded_df,
+    )
+
+
+def _encoded_row_to_feature_payload(row_encoded: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Build a CustomerPredictionRequest-compatible 27-feature payload from a 1-row DataFrame."""
+    row = row_encoded.iloc[0]
+    return {"features": {str(col): float(val) for col, val in row.items()}}
+
+
+def _parse_explain_response(payload: Any) -> CustomerExplanation:
+    """Parse a FastAPI CustomerExplainResponse JSON payload into a CustomerExplanation."""
+    parsed = CustomerExplainResponse.model_validate(payload)
+    return CustomerExplanation(
+        churn_probability=float(parsed.churn_probability),
+        base_value=float(parsed.base_value),
+        risk_drivers=[(d.parent_feature, float(d.shap_impact)) for d in parsed.risk_drivers],
+        protective_factors=[(d.parent_feature, float(d.shap_impact)) for d in parsed.protective_factors],
+        raw_shap_values={},
+        attribution_method=str(parsed.attribution_method),
+    )
+
+
+def explain_customer_via_api_or_local(
+    row_encoded: pd.DataFrame,
+    *,
+    bundle: ModelBundle,
+    explainer: Any | None = None,
+    use_api: bool = False,
+    api_url: str | None = None,
+) -> CustomerExplanation:
+    """Compute a customer SHAP explanation via POST /explain when connected, falling back locally."""
+    if use_api:
+        endpoint = f"{get_api_base_url(api_url)}/explain"
+        try:
+            resp = httpx.post(
+                endpoint,
+                json=_encoded_row_to_feature_payload(row_encoded),
+                timeout=5.0,
+            )
+            if resp.status_code == 200:
+                return _parse_explain_response(resp.json())
+            logger.debug(
+                "API explain returned HTTP %s from %s; falling back to local SHAP.",
+                resp.status_code,
+                endpoint,
+            )
+        except (httpx.RequestError, ValidationError, ValueError, TypeError, KeyError) as exc:
+            logger.debug("API explain call failed (%s); falling back to local SHAP.", exc)
+
+    return explain_customer_instance(bundle.model, row_encoded, explainer=explainer)
+
+
+def evaluate_what_if_via_api_or_local(
+    base_profile: dict[str, Any],
+    overrides: dict[str, Any],
+    *,
+    bundle: ModelBundle,
+    base_explanation: CustomerExplanation | None = None,
+    explainer: Any | None = None,
+    top_k_shifts: int = 3,
+    use_api: bool = False,
+    api_url: str | None = None,
+) -> WhatIfResult:
+    """Evaluate a 5-lever What-If counterfactual via FastAPI /predict + /explain with silent local fallback."""
+    if top_k_shifts < 0:
+        raise ValueError(f"top_k_shifts must be >= 0, got {top_k_shifts!r}")
+
+    if use_api:
+        base_url = get_api_base_url(api_url)
+        modified_profile = apply_what_if_overrides(base_profile, overrides)
+
+        try:
+            before_df = encode_raw_profile(base_profile)
+            after_df = encode_raw_profile(modified_profile)
+            after_payload = _encoded_row_to_feature_payload(after_df)
+
+            pred_resp = httpx.post(f"{base_url}/predict", json=after_payload, timeout=5.0)
+            if pred_resp.status_code != 200:
+                logger.debug(
+                    "API predict returned HTTP %s during What-If; falling back locally.",
+                    pred_resp.status_code,
+                )
+            else:
+                parsed_pred = SinglePredictionResponse.model_validate(pred_resp.json())
+                exp_resp = httpx.post(f"{base_url}/explain", json=after_payload, timeout=5.0)
+                if exp_resp.status_code != 200:
+                    logger.debug(
+                        "API explain returned HTTP %s during What-If; falling back locally.",
+                        exp_resp.status_code,
+                    )
+                else:
+                    after_exp = _parse_explain_response(exp_resp.json())
+                    before_risk = bundle.predict_risk(before_df)
+                    before_prob = float(before_risk.probabilities[0])
+                    after_prob = float(parsed_pred.churn_probability)
+                    before_tier = str(before_risk.risk_tiers[0])
+                    after_tier = str(parsed_pred.risk_tier)
+                    cutoff = float(parsed_pred.threshold_applied)
+                    resolved_before_exp = (
+                        base_explanation
+                        if base_explanation is not None
+                        else explain_customer_via_api_or_local(
+                            before_df,
+                            bundle=bundle,
+                            explainer=explainer,
+                            use_api=True,
+                            api_url=base_url,
+                        )
+                    )
+                    return WhatIfResult(
+                        before_prob=before_prob,
+                        after_prob=after_prob,
+                        delta_pp=(after_prob - before_prob) * 100.0,
+                        before_tier=before_tier,
+                        after_tier=after_tier,
+                        cutoff=cutoff,
+                        before_explanation=resolved_before_exp,
+                        after_explanation=after_exp,
+                        top_shap_shifts=compute_top_shap_shifts(
+                            resolved_before_exp, after_exp, top_n=top_k_shifts
+                        ),
+                    )
+        except (httpx.RequestError, ValidationError, ValueError, TypeError, KeyError) as exc:
+            logger.debug("API What-If call failed (%s); falling back locally.", exc)
+
+    return evaluate_what_if_scenario(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=top_k_shifts,
     )
 
 
@@ -280,6 +424,9 @@ def _render_what_if_simulator(
     explanation: CustomerExplanation,
     bundle: ModelBundle,
     explainer: Any,
+    *,
+    use_api: bool = False,
+    api_url: str | None = None,
 ) -> None:
     """Render the ephemeral 5-lever Counterfactual What-If simulator and Top-3 SHAP driver shifts."""
     if st.session_state.get("triage_whatif_customer_id") != customer_id:
@@ -341,13 +488,15 @@ def _render_what_if_simulator(
             "online_security": online_security,
             "payment_method": payment_method,
         }
-        what_if = evaluate_what_if_scenario(
+        what_if = evaluate_what_if_via_api_or_local(
             safe_base_profile,
             overrides,
             bundle=bundle,
             base_explanation=explanation,
             explainer=explainer,
             top_k_shifts=3,
+            use_api=use_api,
+            api_url=api_url,
         )
         after_playbook = get_risk_playbook(what_if.after_tier)
 
@@ -555,7 +704,15 @@ def render_retention_triage_page() -> None:
     pos = int(selected_row["pos"])
     row_encoded = X_reset.iloc[[pos]]
     profile = decode_encoded_row_to_profile(X_reset.iloc[pos])
-    explanation = explain_customer_instance(bundle.model, row_encoded, explainer=explainer)
+    api_url = get_api_base_url()
+    use_api = probe_api_connected(api_url)
+    explanation = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=use_api,
+        api_url=api_url,
+    )
 
     # ── Section 2: Account dossier ──
     with st.container(border=True):
@@ -605,7 +762,15 @@ def render_retention_triage_page() -> None:
             st.markdown("**Recommended retention playbook**")
             _render_differentiated_playbook(risk_tier, profile, explanation.risk_drivers, cutoff)
             st.space("small")
-            _render_what_if_simulator(customer_id, profile, explanation, bundle, explainer)
+            _render_what_if_simulator(
+                customer_id,
+                profile,
+                explanation,
+                bundle,
+                explainer,
+                use_api=use_api,
+                api_url=api_url,
+            )
 
 
 if __name__ == "__main__":

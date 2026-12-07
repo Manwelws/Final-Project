@@ -491,9 +491,9 @@ def render_copilot_header_controls(active_page: str) -> None:
     status_label = "API Connected" if connected else "Standalone"
     status_color = "green" if connected else "gray"
     status_help = (
-        "Connected to the local FastAPI service (/chat endpoint)."
+        "Connected to the local FastAPI service (/predict, /explain, /chat)."
         if connected
-        else "Running in standalone mode using the cached in-process Copilot service."
+        else "Running in-process fallback. Launch with 'uv run churn demo' to route through FastAPI."
     )
     slug = _page_slug(active_page)
 

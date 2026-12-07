@@ -123,6 +123,9 @@ def generate_algorithm_comparison_box(df: pd.DataFrame) -> go.Figure:
         points="all",
         title="Candidate Algorithm Performance Distribution across Trials",
     )
+    fig.update_traces(
+        hovertemplate="Architecture: %{x}<br>CV ROC-AUC: %{y:.3f}<extra></extra>"
+    )
 
     style_plotly_figure(fig, height=CHART_HEIGHT_COMPACT)
     fig.update_layout(showlegend=False)
