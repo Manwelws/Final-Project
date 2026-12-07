@@ -51,6 +51,9 @@ STALE_REGRESSION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("stale $21,860 savings claim", re.compile(r"\$?\b21,?860\b")),
     ("retired SEVERE risk tier", re.compile(r"\bSEVERE\b")),
     ("retired benchmark_smote_baseline symbol", re.compile(r"\bbenchmark_smote_baseline\b")),
+    ("retired 5-Page Application Shell reference", re.compile(r"5-Page Application Shell", re.IGNORECASE)),
+    ("retired High Risk New Customer synthetic preset", re.compile(r"High Risk New Customer")),
+    ("stale 251/251 test count", re.compile(r"\b251/251\b")),
 )
 
 FILE_URI_PATTERN = re.compile(r"file:///", re.IGNORECASE)
@@ -407,6 +410,32 @@ def test_no_retired_paths_or_stale_regressions_in_living_docs() -> None:
     md_files = discover_living_markdown_files()
     errors = validate_retired_paths_and_regressions(md_files)
     assert not errors, "Retired path / stale regression violations:\n" + "\n".join(errors)
+
+    pres_text = (REPO_ROOT / "docs/presentation.md").read_text(encoding="utf-8")
+    assert "glassmorphism design system" not in pres_text.lower(), (
+        "docs/presentation.md still references the retired glassmorphism design system"
+    )
+    required_presentation_tokens = (
+        "Executive overview",
+        "Customer triage",
+        "Model & drift ops",
+        "Operations & Retention Copilot",
+        "API Connected",
+        "Standalone",
+        "uv run churn demo",
+        "4873-ILOLJ",
+        "2386-OWURY",
+        "3831-YCPUO",
+        "LightGBM (Balanced)",
+        "Draft a retention action summary for 4873-ILOLJ",
+        "Why did the Performance Decay Trigger fire and when?",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "269/269",
+    )
+    for token in required_presentation_tokens:
+        assert token in pres_text, f"docs/presentation.md is missing required token '{token}'"
 
 
 def test_cli_api_and_dependency_doc_parity() -> None:

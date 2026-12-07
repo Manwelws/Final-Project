@@ -16,9 +16,10 @@
 5. **SHAP Model Interpretability & Parent Grouping** (Slide 7)
 6. **Continuous Retraining & Drift Architecture (ADR 0001)** (Slides 8–9)
 7. **Production Serving & Cloud Deployment Architecture** (Slide 10)
-8. **Live System Demonstration Workflow** (Slides 11–12)
+8. **Live System Demonstration Workflow (3-View Workspace & 4-Act Storyboard)** (Slides 11–12)
 9. **Future Roadmap & Strategic Enhancements** (Slide 13)
 10. **Defense Q&A Preparation** (Reference Appendix)
+11. **Day-5 Pre-Flight Verification & Live-Demo Contingency Protocol** (Runbook)
 
 ---
 
@@ -191,30 +192,46 @@
 
 ---
 
-### Slide 11: Milestone 4 — Interactive Streamlit Dashboard Walkthrough
-* **Executive & Operational 5-Page Application Shell**:
-  1. **Page 1: Executive KPI Overview**: Business portfolio risk distribution, projected revenue at risk, cost-utility ROI savings.
-  2. **Page 2: Model Benchmark & Diagnostics**: Comparative ROC & PR curves, calibration diagrams, confusion matrix at optimal cutoff `0.10`.
-  3. **Page 3: Drift & Retraining Monitor**: Weekly PSI drift timeline, feature shift distribution, and automated retraining event log.
-  4. **Page 4: Live Retention Scoring & Triage**: Customer risk profile explorer, interactive feature what-if adjuster (e.g. converting month-to-month to 1-year contract), and real-time waterfall explainability.
-  5. **Page 5: MLflow Experiment Hub**: Live hyperparameter scatter plots, run comparisons, and model registry artifacts.
-  6. **Operations & Retention Copilot Drawer**: Native right-side chat drawer wired to `POST /chat` with 6 read-only grounded tools and 3×4 page-aware starter pills.
+### Slide 11: Milestone 4 — Interactive 3-View Light-Mode Streamlit Workspace
+* **3-View Light-Mode Top-Navigation Workspace (`st.navigation(..., position="top")`)**:
+  1. **`Executive overview`**: Grounded holdout portfolio (`N = 1,409`), contract risk concentration, `CostMatrix($200, $20)` ROI economics at `Cost-Optimal Cutoff` `τ = 0.10`, and `Annual revenue` vs `CLTV` toggle.
+  2. **`Customer triage`**: Searchable real holdout customer queue, probability-space parent-grouped SHAP attributions, and ephemeral 5-lever **Counterfactual What-If Simulation** with before/after top-3 SHAP shift.
+  3. **`Model & drift ops`**: Segmented hub switching between **`Drift & retraining`** (Week 1–8 Timeline Scrubber, Retraining Events table, non-mutating `Simulation settings` popover), **`Model benchmark`** (holdout diagnostic curves + non-mutating live in-memory `Train & Evaluate Candidate` comparison), and **`MLflow experiments`** (Optuna trial ledger & scatter).
+* **Native Right-Side Operations & Retention Copilot Drawer**:
+  - Wired to `POST /chat` with 6 read-only grounded tools, 3×4 page-aware `st.pills` starter prompts, expandable `st.status` tool traces, and a fail-fast `Gemini 2.5 Flash → OpenRouter → Groq` provider chain.
+* **Live API Wiring & Zero Custom CSS Chrome**:
+  - Header status badge displays **`API Connected`** (routing `/predict`, `/explain`, and `/chat` through FastAPI `:8000`) or **`Standalone`** (transparent in-process fallback with zero user-facing errors).
+  - 100% native Streamlit light-mode components driven by `.streamlit/config.toml` — zero custom CSS glassmorphism or dark-theme overlays.
 * **Speaker Script**:
-  > *"Our stakeholder dashboard is built with Streamlit and styled with a glassmorphism design system. It caters to both executives tracking portfolio revenue at risk and frontline retention agents conducting what-if simulations to save individual customers."*
+  > *"Our stakeholder workspace is a clean, light-mode 3-view Streamlit application with zero custom CSS glassmorphism. A live header badge confirms whether the dashboard is `API Connected` to FastAPI or running in `Standalone` fallback, and a native right-side Operations & Retention Copilot drawer stays context-aware across Executive overview, Customer triage, and Model & drift ops."*
 
 ---
 
-### Slide 12: Live Demonstration Sequence
-* **Step 1: API Scoring & Explanation (`/predict` & `/explain`)**
-  - Demonstrate sending the "High Risk New Customer" preset via cURL/Swagger UI.
-  - Verify response time (<15 ms), risk probability (**0.89**), triage tier (**High**), and top negative SHAP factors (Tenure Months, Month-to-month contract, Fiber optic, No tech support).
-* **Step 2: Streamlit Retention Triage What-If Analysis**
-  - Load customer preset **"High Risk New Customer"** (Tenure 2 months, Month-to-month, Fiber optic, Electronic check, $89.50/month).
-  - Demonstrate changing Contract from "Month-to-month" to "Two year" → Risk score drops from **0.89 (High)** to **0.37 (Medium)** (instant retention strategy validation).
-* **Step 3: Continuous Retraining Verification**
-  - Display the drift timeline in Page 3 showing the week 5 PSI jump (driven by `Tenure Months`, `psi_max` `2.7779`), automated retraining trigger at **Week 7** (`0.7720`), and Week 8 out-of-sample recovery (`0.8358` vs frozen `0.8122`).
+### Slide 12: Live Demonstration Sequence (8–10 Minute 4-Act Zero-Typing Storyboard)
+* **Single-Command Launch**:
+  ```bash
+  uv run churn demo
+  ```
+  Boots FastAPI (`:8000`), gates on `GET /ready`, injects `CHURN_API_URL`, launches Streamlit (`:8501`) with the `API Connected` badge, and handles clean dual-process teardown on exit.
+* **Act 1 (~2 min) — `Executive overview` (Portfolio Economics & Triage Policy)**:
+  - Walk through the grounded `N = 1,409` holdout portfolio under `CostMatrix($200, $20)` and `Cost-Optimal Cutoff` **`τ = 0.10`** (`$21,200` net savings, `-58.7%` loss reduction).
+  - Contrast the tiered playbooks: **High** (Crimson, $p \ge 0.50$) high-touch specialist call vs **Medium** (Amber, $0.10 \le p < 0.50$) automated low-touch nurture (`$20` soft offer) vs **Low** (Emerald, $p < 0.10$) loyalty track.
+  - Flip the **`Annual revenue` vs `CLTV`** toggle to frame exposure both by immediate recurring revenue and lifetime value.
+* **Act 2 (~3 min) — `Customer triage` & Counterfactual What-If (Verified Holdout Personas)**:
+  - **High-Risk Hero `4873-ILOLJ`** (`71.0%` churn risk, `24 mo` tenure, `$90.35/mo`, `$5,546` CLTV, `y_true = 1`):
+    - Apply ephemeral What-If levers: switch Contract to **`Two year`** → risk drops to **`25.0%`** (**`-46.0 pp`**, Medium tier).
+    - Apply full retention bundle (**`Two year` + `Tech Support` + `Online Security` + `Credit card (automatic)`**) → risk drops to **`9.0%`** (**`-62.0 pp`**, crosses below `τ = 0.10` into **`Low`** risk) and show the before/after **top-3 SHAP** attribution shift.
+  - **Medium-Risk Nurture `2386-OWURY`** (`30.0%` risk, `58 mo`, `$95.30/mo`, `$6,460` CLTV, `y_true = 0`): illustrate an automated nurture candidate (`0.10 ≤ p < 0.50`) where a low-touch `$20` incentive is cost-optimal.
+  - **Low-Risk Loyal Benchmark `3831-YCPUO`** (`1.0%` risk, `72 mo`, `$109.50/mo`, `$6,419` CLTV, `y_true = 0`): show protective SHAP drivers (`Two year` contract, long tenure) keeping the account safely below `τ = 0.10`.
+* **Act 3 (~2.5 min) — `Model & drift ops` (Drift Timeline, Live Simulation & Candidate Benchmark)**:
+  - Scrub the **Timeline Scrubber** **`Week 4 → Week 5 → Week 7/8`**: Week 4 peak `Live AUC` `0.8587` → Week 5 covariate/concept drift onset (`psi_max` `2.7779` driven by `Tenure Months`, `psi_mean` `0.1713`) → Week 7 supervised decay trigger (`0.7720`) → Week 8 out-of-sample recovery (`0.8358` vs frozen `0.8122`).
+  - Point to the **Retraining Events** table and open the **`Simulation settings`** popover to show non-mutating live in-memory scenario runs.
+  - Switch to **`Model benchmark`** and run a non-mutating live in-memory **`LightGBM (Balanced)`** candidate comparison against the production `RandomForestClassifier`.
+* **Act 4 (~1.5–2 min) — `Operations & Retention Copilot` Drawer (Zero-Typing `st.pills`)**:
+  - Open the right-side Copilot drawer on `Customer triage` and click the zero-typing pill **`Draft a retention action summary for 4873-ILOLJ`**; expand the **`st.status`** tool trace to prove grounded read-only tool execution (`lookup_customer`, `explain_customer`, `simulate_what_if`).
+  - Switch to `Model & drift ops` and click **`Why did the Performance Decay Trigger fire and when?`** to surface the exact Week 7 trigger evidence and Week 8 recovery metrics.
 * **Speaker Script**:
-  > *"During our live demo, we show how an agent enters a high-risk customer profile. The model flags them as High risk with an 89% churn probability. The agent tests an intervention: offering a two-year contract discount. Immediately, the API recalculates risk from 0.89 down to 0.37, moving the customer from High to Medium tier, validating the exact business action required to retain the account."*
+  > *"We launch the entire stack with a single command: `uv run churn demo`. In Act 1, we ground the executive team on the 1,409-customer holdout portfolio at cutoff 0.10 and toggle Annual revenue against CLTV. In Act 2, we inspect real holdout account `4873-ILOLJ` at 71.0% risk, apply a Two-year contract to drop risk to 25.0%, then add Tech Support, Online Security, and automatic credit card billing to bring risk down to 9.0%—safely into Low risk—while inspecting the top-3 SHAP shift alongside Medium-risk `2386-OWURY` and Low-risk `3831-YCPUO`. In Act 3, we scrub Weeks 4 through 8 to show the Week 7 retraining trigger and compare a live in-memory LightGBM (Balanced) candidate. Finally, in Act 4, we use zero-typing Copilot starter pills and expand the tool trace to verify every answer is grounded in live model and drift artifacts."*
 
 ---
 
@@ -254,12 +271,48 @@
 
 ---
 
+## 🚀 Day-5 Pre-Flight Verification & Live-Demo Contingency Protocol
+
+### 1. Pre-Flight Artifact & Quality Gate Verification
+Run these checks from the repository root **at least 30 minutes before presenting**:
+- **Required Committed & Generated Artifacts**:
+  - `models/model.joblib` and `models/metadata.json` (SHA-256 verified production bundle)
+  - `data/drift/drift_metrics.csv` (zero-leakage 8-week simulation output with Week 7 retrain & Week 8 recovery)
+  - `mlflow.db` (SQLite MLflow tracking store for `Model & drift ops` → `MLflow experiments`)
+  - `reports/evaluation_report.md` and `reports/figures/` (holdout evaluation narrative & diagnostic plots)
+- **Automated Gate Commands**:
+  ```bash
+  uv run ruff check .
+  uv run pytest -q
+  uv run churn demo
+  ```
+  Confirm `ruff` exits `0`, `pytest` passes **269/269**, FastAPI `/ready` returns `200 OK`, and the Streamlit header badge shows **`API Connected`**.
+
+### 2. Cloud LLM API Key & Fail-Fast Provider Chain Check
+Verify `.env` (auto-loaded by `uv run churn demo`) exposes at least one live key for the fail-fast provider chain (`Gemini 2.5 Flash → OpenRouter → Groq`):
+- `GEMINI_API_KEY` (primary: `Gemini 2.5 Flash`)
+- `OPENROUTER_API_KEY` (secondary fallback)
+- `GROQ_API_KEY` (tertiary fallback)
+- Fire one warmup pill (`Summarize holdout portfolio risk and net ROI`) before the presentation to confirm non-`Unavailable` provider badge and `< 5s` tool-calling latency.
+
+### 3. Live-Demo Contingency Drills
+| Failure Scenario | Expected System Behavior | Presenter Action & Talking Point |
+|---|---|---|
+| **FastAPI `:8000` port conflict or API process stops** | Dashboard header pill flips transparently from `API Connected` to **`Standalone`**; `/predict`, `/explain`, and `/chat` continue seamlessly in-process with zero tracebacks. | Optionally relaunch with `uv run churn demo --api-port 8001`, or continue uninterrupted in `Standalone` mode and highlight the graceful degradation design. |
+| **Cloud LLM outage / rate-limit / missing API keys** | `POST /chat` returns `200 OK` with `provider_used="unavailable"` and an honest, non-crashing `Unavailable` badge (never fabricates answers or crashes Streamlit). | Walk through the fail-fast `Gemini → OpenRouter → Groq` chain and show how the same 6 read-only tools already power Acts 1–3 deterministically on-screen. |
+
+### 4. Timed Dry-Run Rehearsal Checklist (Target: 8–10 Minutes)
+- [ ] **Dry Run #1 (Full 4-Act Walkthrough)**: Launch via `uv run churn demo`, execute Acts 1–4 with zero typing, verify total elapsed time is within **8–10 minutes** (Act 1 ~2m, Act 2 ~3m, Act 3 ~2.5m, Act 4 ~1.5–2m).
+- [ ] **Dry Run #2 (Contingency + Timing Lock)**: Rehearse Act 2 persona transitions (`4873-ILOLJ` → `2386-OWURY` → `3831-YCPUO`), confirm `LightGBM (Balanced)` live benchmark latency, test one contingency fallback (`Standalone` or provider override), and lock final pacing under 10 minutes.
+
+---
+
 ## 🛠️ Verification Checklist for Presentation Day
 
-- [x] Test suite passing: `uv run pytest -q` (**251/251 passing**).
-- [x] Retraining simulator operational: `uv run python notebooks/simulate_retraining.py`.
-- [x] Streamlit dashboard operational: `uv run streamlit run src/final_project/dashboard/app.py`.
-- [x] FastAPI microservice operational: `uv run uvicorn final_project.serving.api:app --reload`.
+- [x] Lint clean: `uv run ruff check .`.
+- [x] Test suite passing: `uv run pytest -q` (**269/269 passing**).
+- [x] Single-command demo launcher verified: `uv run churn demo` (FastAPI `/ready` gate + Streamlit `API Connected` badge + clean teardown).
+- [x] Retraining simulator operational: `uv run churn simulate` / `uv run python notebooks/simulate_retraining.py`.
 - [x] Docker build verified: `docker compose build`.
-- [x] Evaluation report and figures verified in `reports/` and `reports/figures/`.
+- [x] Evaluation report and figures verified in `reports/evaluation_report.md` and `reports/figures/`.
 - [x] All six API routes verified: `/health`, `/ready`, `/predict`, `/predict/batch`, `/explain`, `/chat`.
