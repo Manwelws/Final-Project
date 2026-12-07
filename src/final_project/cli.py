@@ -1,7 +1,9 @@
 import argparse
 import logging
+import os
 from pathlib import Path
 import sys
+import time
 
 from final_project.data import load_and_split_data
 from final_project.models import (
@@ -45,6 +47,80 @@ if not logger.handlers:
     logger.addHandler(_err_handler)
     logger.setLevel(logging.INFO)
     logger.propagate = False
+
+
+def load_dotenv_file(path: Path | str = Path(".env")) -> dict[str, str]:
+    """Load KEY=VALUE pairs from a local .env file without overriding existing env vars.
+
+    Ignores blank lines and ``#`` comments, strips optional ``export `` prefixes,
+    and removes matching surrounding single or double quotes.
+    """
+    env_path = Path(path)
+    if not env_path.is_file():
+        return {}
+
+    loaded: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key not in os.environ:
+            os.environ.setdefault(key, value)
+            loaded[key] = value
+    return loaded
+
+
+def _terminate_process(proc, timeout: float = 5.0) -> None:
+    """Gracefully terminate a subprocess, falling back to kill() on timeout."""
+    import subprocess
+
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _wait_for_api_ready(
+    ready_url: str,
+    api_proc,
+    timeout: float,
+    poll_interval: float = 0.25,
+) -> tuple[bool, str]:
+    """Poll FastAPI /ready until HTTP 200, early exit, or timeout."""
+    import httpx
+
+    deadline = time.monotonic() + max(timeout, 0.0)
+    while True:
+        exit_code = api_proc.poll()
+        if exit_code is not None:
+            return False, f"FastAPI exited early with status code {exit_code}."
+        try:
+            resp = httpx.get(ready_url, timeout=min(1.0, max(timeout, 0.1)))
+            if resp.status_code == 200:
+                return True, ""
+        except httpx.HTTPError:
+            pass
+        if time.monotonic() >= deadline:
+            return False, f"FastAPI did not become ready at {ready_url} within {timeout:.1f}s."
+        time.sleep(poll_interval)
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -300,6 +376,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable auto-reload on code modifications",
     )
 
+    # Demo subcommand
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Launch FastAPI API + Streamlit Dashboard together with /ready gate",
+    )
+    demo_parser.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Host address to bind API and Dashboard servers (default: 127.0.0.1)",
+    )
+    demo_parser.add_argument(
+        "--api-port",
+        type=int,
+        default=8000,
+        help="Port to serve FastAPI inference API (default: 8000)",
+    )
+    demo_parser.add_argument(
+        "--dashboard-port",
+        type=int,
+        default=8501,
+        help="Port to serve Streamlit web dashboard (default: 8501)",
+    )
+    demo_parser.add_argument(
+        "--ready-timeout",
+        type=float,
+        default=15.0,
+        help="Seconds to wait for FastAPI /ready before aborting (default: 15.0)",
+    )
+    demo_parser.add_argument(
+        "--headless",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run Streamlit in headless mode (use --no-headless to open browser window)",
+    )
+
     # Simulate subcommand
     sim_parser = subparsers.add_parser(
         "simulate",
@@ -490,6 +602,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.subcommand == "dashboard":
         import subprocess
 
+        load_dotenv_file()
         app_path = Path(__file__).parent / "dashboard" / "app.py"
         cmd = [
             sys.executable,
@@ -515,6 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
         from final_project.serving.api import app as fastapi_app
 
+        load_dotenv_file()
         logger.info(f"Starting ChurnOps REST API inference server on http://{args.host}:{args.port}...")
         try:
             uvicorn.run(
@@ -527,6 +641,68 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             logger.info("\nServing server terminated by user.")
             return 0
+
+    if args.subcommand == "demo":
+        import subprocess
+
+        load_dotenv_file()
+
+        probe_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
+        api_base_url = f"http://{probe_host}:{args.api_port}"
+        ready_url = f"{api_base_url}/ready"
+        app_path = Path(__file__).parent / "dashboard" / "app.py"
+
+        api_cmd = [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "final_project.serving.api:app",
+            "--host",
+            str(args.host),
+            "--port",
+            str(args.api_port),
+        ]
+        dash_cmd = [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(app_path),
+            "--server.port",
+            str(args.dashboard_port),
+            "--server.address",
+            str(args.host),
+            "--server.headless",
+            "true" if args.headless else "false",
+        ]
+
+        api_proc = None
+        dash_proc = None
+        try:
+            logger.info(f"Starting FastAPI backend on {api_base_url}...")
+            api_proc = subprocess.Popen(api_cmd)
+
+            ready, err_msg = _wait_for_api_ready(
+                ready_url=ready_url,
+                api_proc=api_proc,
+                timeout=args.ready_timeout,
+            )
+            if not ready:
+                logger.error(f"Demo launch aborted: {err_msg}")
+                return 1
+
+            logger.info(
+                f"FastAPI ready. Launching Streamlit Dashboard on http://{args.host}:{args.dashboard_port}..."
+            )
+            dash_env = {**os.environ, "CHURN_API_URL": api_base_url}
+            dash_proc = subprocess.Popen(dash_cmd, env=dash_env)
+            return int(dash_proc.wait() or 0)
+        except KeyboardInterrupt:
+            logger.info("\nDemo servers terminated by user.")
+            return 0
+        finally:
+            _terminate_process(dash_proc)
+            _terminate_process(api_proc)
 
     if args.subcommand == "simulate":
         logger.info(f"Starting weekly streaming simulation ({args.n_weeks} weeks)...")
