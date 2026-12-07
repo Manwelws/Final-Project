@@ -2979,11 +2979,529 @@ def test_drift_monitor_simulation_settings_popover_rerun_and_reset(
     assert "0.05" in (restored_metric.help or "")
 
 
+def test_copilot_header_badge_copy_and_colors(monkeypatch) -> None:
+    """Verify Standalone tooltip copy, green API Connected badge, and zero error banner when offline."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import copilot_drawer
+
+    captured_badges: list[tuple[str, str | None, str | None]] = []
+    real_badge = st.badge
+
+    def spy_badge(label: str, *args, color=None, help=None, **kwargs):
+        captured_badges.append((label, color, help))
+        return real_badge(label, *args, color=color, help=help, **kwargs)
+
+    monkeypatch.setattr(st, "badge", spy_badge)
+
+    # Standalone mode (API offline): gray badge, exact Spec #91 tooltip, no error banner
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: False)
+    at_offline = AppTest.from_string(
+        "from final_project.dashboard.copilot_drawer import render_copilot_header_controls\n"
+        "render_copilot_header_controls('Customer triage')\n"
+    ).run(timeout=10)
+    assert not at_offline.exception
+    assert len(at_offline.error) == 0
+    assert captured_badges[-1] == (
+        "Standalone",
+        "gray",
+        "Running in-process fallback. Launch with 'uv run churn demo' to route through FastAPI.",
+    )
+
+    # API Connected mode: green badge, no error banner
+    captured_badges.clear()
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: True)
+    at_online = AppTest.from_string(
+        "from final_project.dashboard.copilot_drawer import render_copilot_header_controls\n"
+        "render_copilot_header_controls('Customer triage')\n"
+    ).run(timeout=10)
+    assert not at_online.exception
+    assert len(at_online.error) == 0
+    assert captured_badges[-1][0] == "API Connected"
+    assert captured_badges[-1][1] == "green"
 
 
+def test_explain_customer_via_api_or_local_and_fallbacks(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify dossier SHAP helper calls POST /explain when API connected and falls back silently."""
+    import httpx
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.pages.retention_triage import explain_customer_via_api_or_local
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.explainability import CustomerExplanation, explain_customer_instance
+    from final_project.serving.adapter import MODEL_FEATURE_NAMES, encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    row_encoded = encode_raw_profile(profile)
+    local_expected = explain_customer_instance(bundle.model, row_encoded, explainer=explainer)
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    # 1. API Connected (200 OK) -> uses POST /explain with 27-feature payload, skips local SHAP
+    posted: list[tuple[str, dict[str, object]]] = []
+    api_payload = {
+        "churn_probability": round(local_expected.churn_probability, 4),
+        "base_value": round(local_expected.base_value, 4),
+        "risk_drivers": [
+            {"parent_feature": f, "shap_impact": v} for f, v in local_expected.risk_drivers
+        ],
+        "protective_factors": [
+            {"parent_feature": f, "shap_impact": v} for f, v in local_expected.protective_factors
+        ],
+        "top_risk_driver": local_expected.risk_drivers[0][0] if local_expected.risk_drivers else None,
+        "top_protective_factor": (
+            local_expected.protective_factors[0][0] if local_expected.protective_factors else None
+        ),
+        "attribution_method": local_expected.attribution_method,
+    }
+
+    def fake_post_ok(url: str, *, json: dict[str, object], timeout: float):
+        posted.append((url, json))
+        return FakeResp(200, api_payload)
+
+    def fail_local(*args, **kwargs):
+        raise AssertionError("Local explain_customer_instance should not run when API succeeds")
+
+    monkeypatch.setattr(httpx, "post", fake_post_ok)
+    monkeypatch.setattr(retention_triage, "explain_customer_instance", fail_local)
+
+    res_api = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=True,
+        api_url="http://127.0.0.1:8000/",
+    )
+    assert isinstance(res_api, CustomerExplanation)
+    assert len(posted) == 1
+    assert posted[0][0] == "http://127.0.0.1:8000/explain"
+    assert set(posted[0][1]["features"].keys()) == set(MODEL_FEATURE_NAMES)  # type: ignore[union-attr]
+    assert res_api.churn_probability == pytest.approx(local_expected.churn_probability, abs=1e-4)
+    assert res_api.risk_drivers == local_expected.risk_drivers
+    assert res_api.protective_factors == local_expected.protective_factors
+
+    # Restore local explain_customer_instance for fallback checks
+    monkeypatch.setattr(retention_triage, "explain_customer_instance", explain_customer_instance)
+
+    # 2. HTTP RequestError -> silent fallback with parity
+    def fake_post_err(url: str, *, json: dict[str, object], timeout: float):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(httpx, "post", fake_post_err)
+    res_err = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_err.churn_probability == pytest.approx(local_expected.churn_probability)
+    assert res_err.risk_drivers == local_expected.risk_drivers
+    assert res_err.protective_factors == local_expected.protective_factors
+
+    # 3. HTTP 500 -> silent fallback with parity
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, *, json, timeout: FakeResp(500, {"detail": "internal error"}),
+    )
+    res_500 = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_500.churn_probability == pytest.approx(local_expected.churn_probability)
+    assert res_500.risk_drivers == local_expected.risk_drivers
+
+    # 4. Standalone (use_api=False) -> skips HTTP completely
+    def fail_if_http(*args, **kwargs):
+        raise AssertionError("httpx.post should not be called in Standalone mode")
+
+    monkeypatch.setattr(httpx, "post", fail_if_http)
+    res_standalone = explain_customer_via_api_or_local(
+        row_encoded,
+        bundle=bundle,
+        explainer=explainer,
+        use_api=False,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_standalone.churn_probability == pytest.approx(local_expected.churn_probability)
+    assert res_standalone.risk_drivers == local_expected.risk_drivers
 
 
+def test_evaluate_what_if_via_api_or_local_and_fallbacks(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify What-If helper calls POST /predict + POST /explain when API connected and falls back silently."""
+    import httpx
+    from final_project.analytics import WhatIfResult, evaluate_what_if_scenario
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.pages.retention_triage import evaluate_what_if_via_api_or_local
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.explainability import explain_customer_instance
+    from final_project.serving.adapter import MODEL_FEATURE_NAMES, encode_raw_profile
+
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
+
+    base_profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    overrides = {
+        "contract": "Two year",
+        "monthly_charges": 70.0,
+        "tech_support": "Yes",
+        "online_security": "Yes",
+        "payment_method": "Credit card (automatic)",
+    }
+    base_snapshot = dict(base_profile)
+    base_explanation = explain_customer_instance(
+        bundle.model, encode_raw_profile(base_profile), explainer=explainer
+    )
+    local_expected = evaluate_what_if_scenario(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+    )
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    predict_payload = {
+        "churn_probability": round(local_expected.after_prob, 4),
+        "churn_prediction": int(local_expected.after_prob >= local_expected.cutoff),
+        "risk_tier": local_expected.after_tier,
+        "threshold_applied": local_expected.cutoff,
+        "model_algorithm": bundle.metadata.algorithm or "TestModel",
+    }
+    explain_payload = {
+        "churn_probability": round(local_expected.after_explanation.churn_probability, 4),
+        "base_value": round(local_expected.after_explanation.base_value, 4),
+        "risk_drivers": [
+            {"parent_feature": f, "shap_impact": v}
+            for f, v in local_expected.after_explanation.risk_drivers
+        ],
+        "protective_factors": [
+            {"parent_feature": f, "shap_impact": v}
+            for f, v in local_expected.after_explanation.protective_factors
+        ],
+        "top_risk_driver": (
+            local_expected.after_explanation.risk_drivers[0][0]
+            if local_expected.after_explanation.risk_drivers
+            else None
+        ),
+        "top_protective_factor": (
+            local_expected.after_explanation.protective_factors[0][0]
+            if local_expected.after_explanation.protective_factors
+            else None
+        ),
+        "attribution_method": local_expected.after_explanation.attribution_method,
+    }
+
+    # 1. API Connected -> calls POST /predict and POST /explain with 27-feature payload
+    posted_urls: list[str] = []
+    posted_payloads: list[dict[str, object]] = []
+
+    def fake_post_ok(url: str, *, json: dict[str, object], timeout: float):
+        posted_urls.append(url)
+        posted_payloads.append(json)
+        if url.endswith("/predict"):
+            return FakeResp(200, predict_payload)
+        if url.endswith("/explain"):
+            return FakeResp(200, explain_payload)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    def fail_local_what_if(*args, **kwargs):
+        raise AssertionError("Local evaluate_what_if_scenario should not run when API succeeds")
+
+    monkeypatch.setattr(httpx, "post", fake_post_ok)
+    monkeypatch.setattr(retention_triage, "evaluate_what_if_scenario", fail_local_what_if)
+
+    res_api = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=True,
+        api_url="http://127.0.0.1:8000/",
+    )
+    assert isinstance(res_api, WhatIfResult)
+    assert base_profile == base_snapshot
+    assert posted_urls == ["http://127.0.0.1:8000/predict", "http://127.0.0.1:8000/explain"]
+    for payload in posted_payloads:
+        assert set(payload["features"].keys()) == set(MODEL_FEATURE_NAMES)  # type: ignore[union-attr]
+    assert res_api.before_prob == pytest.approx(local_expected.before_prob)
+    assert res_api.after_prob == pytest.approx(local_expected.after_prob, abs=1e-4)
+    assert res_api.delta_pp == pytest.approx(local_expected.delta_pp, abs=1e-2)
+    assert res_api.before_tier == local_expected.before_tier
+    assert res_api.after_tier == local_expected.after_tier
+    assert res_api.top_shap_shifts == local_expected.top_shap_shifts
+
+    # Restore local evaluate_what_if_scenario for fallback checks
+    monkeypatch.setattr(retention_triage, "evaluate_what_if_scenario", evaluate_what_if_scenario)
+
+    # 2. RequestError -> silent fallback with parity
+    def fake_post_err(url: str, *, json: dict[str, object], timeout: float):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(httpx, "post", fake_post_err)
+    res_err = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_err.after_prob == pytest.approx(local_expected.after_prob)
+    assert res_err.after_tier == local_expected.after_tier
+    assert res_err.top_shap_shifts == local_expected.top_shap_shifts
+
+    # 3. HTTP 500 on /explain (after 200 on /predict) -> silent fallback with parity
+    def fake_post_500_explain(url: str, *, json: dict[str, object], timeout: float):
+        if url.endswith("/predict"):
+            return FakeResp(200, predict_payload)
+        return FakeResp(500, {"detail": "shap failure"})
+
+    monkeypatch.setattr(httpx, "post", fake_post_500_explain)
+    res_500 = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=True,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_500.after_prob == pytest.approx(local_expected.after_prob)
+    assert res_500.top_shap_shifts == local_expected.top_shap_shifts
+
+    # 4. Standalone (use_api=False) -> skips HTTP completely
+    def fail_if_http(*args, **kwargs):
+        raise AssertionError("httpx.post should not be called in Standalone mode")
+
+    monkeypatch.setattr(httpx, "post", fail_if_http)
+    res_standalone = evaluate_what_if_via_api_or_local(
+        base_profile,
+        overrides,
+        bundle=bundle,
+        base_explanation=base_explanation,
+        explainer=explainer,
+        top_k_shifts=3,
+        use_api=False,
+        api_url="http://127.0.0.1:8000",
+    )
+    assert res_standalone.after_prob == pytest.approx(local_expected.after_prob)
+    assert res_standalone.after_tier == local_expected.after_tier
+    assert res_standalone.top_shap_shifts == local_expected.top_shap_shifts
 
 
+def test_retention_triage_page_routes_through_api_when_connected_and_falls_back(
+    monkeypatch, synthetic_model_bundle_dir
+) -> None:
+    """Verify render_retention_triage_page routes dossier /explain and What-If /predict + /explain when API connected."""
+    import httpx
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard import copilot_drawer
+    from final_project.dashboard.pages import retention_triage
+    from final_project.dashboard.state import load_model_bundle, load_shap_explainer
+    from final_project.explainability import explain_customer_instance
+    from final_project.serving.adapter import encode_raw_profile
 
+    bundle = load_model_bundle(str(synthetic_model_bundle_dir))
+    load_shap_explainer.clear()
+    explainer = load_shap_explainer(str(synthetic_model_bundle_dir))
 
+    profile = {
+        "gender": "Female",
+        "senior_citizen": "No",
+        "partner": "No",
+        "dependents": "No",
+        "tenure_months": 12.0,
+        "phone_service": "Yes",
+        "multiple_lines": "No",
+        "internet_service": "Fiber optic",
+        "online_security": "No",
+        "online_backup": "No",
+        "device_protection": "No",
+        "tech_support": "No",
+        "streaming_tv": "Yes",
+        "streaming_movies": "Yes",
+        "contract": "Month-to-month",
+        "paperless_billing": "Yes",
+        "payment_method": "Electronic check",
+        "monthly_charges": 90.00,
+        "total_charges": 1080.00,
+        "cltv": 4200.0,
+    }
+    X_test = encode_raw_profile(profile)
+    y_test = pd.Series([1], name="Churn Value")
+    cohort_df = pd.DataFrame(
+        [
+            {
+                "pos": 0,
+                "customer_id": "4873-ILOLJ",
+                "churn_prob": 0.71,
+                "risk_tier": "High",
+                "flagged": True,
+                "contract": "Month-to-month",
+                "internet_service": "Fiber optic",
+                "payment_method": "Electronic check",
+                "tenure_months": 12.0,
+                "monthly_charges": 90.00,
+                "cltv": 4200.0,
+                "tech_support": "No",
+                "online_security": "No",
+            }
+        ]
+    )
+
+    local_exp = explain_customer_instance(bundle.model, X_test, explainer=explainer)
+    local_risk = bundle.predict_risk(X_test)
+
+    monkeypatch.setattr(retention_triage, "load_scored_holdout_cohort", lambda: (cohort_df, X_test, y_test, 0.12))
+    monkeypatch.setattr(retention_triage, "load_model_bundle", lambda: bundle)
+    monkeypatch.setattr(retention_triage, "load_shap_explainer", lambda: explainer)
+    monkeypatch.setattr(copilot_drawer, "probe_api_connected", lambda *a, **kw: True)
+    monkeypatch.setattr(retention_triage, "probe_api_connected", lambda *a, **kw: True)
+    monkeypatch.setenv("CHURN_API_URL", "http://127.0.0.1:8123")
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> object:
+            return self._payload
+
+    called_endpoints: list[str] = []
+
+    def fake_post(url: str, *, json: dict[str, object], timeout: float):
+        called_endpoints.append(url)
+        if url.endswith("/predict"):
+            return FakeResp(
+                200,
+                {
+                    "churn_probability": round(float(local_risk.probabilities[0]), 4),
+                    "churn_prediction": int(local_risk.predictions[0]),
+                    "risk_tier": str(local_risk.risk_tiers[0]),
+                    "threshold_applied": float(local_risk.threshold_applied),
+                    "model_algorithm": bundle.metadata.algorithm or "TestModel",
+                },
+            )
+        if url.endswith("/explain"):
+            return FakeResp(
+                200,
+                {
+                    "churn_probability": round(local_exp.churn_probability, 4),
+                    "base_value": round(local_exp.base_value, 4),
+                    "risk_drivers": [
+                        {"parent_feature": f, "shap_impact": v} for f, v in local_exp.risk_drivers
+                    ],
+                    "protective_factors": [
+                        {"parent_feature": f, "shap_impact": v}
+                        for f, v in local_exp.protective_factors
+                    ],
+                    "top_risk_driver": local_exp.risk_drivers[0][0] if local_exp.risk_drivers else None,
+                    "top_protective_factor": (
+                        local_exp.protective_factors[0][0] if local_exp.protective_factors else None
+                    ),
+                    "attribution_method": local_exp.attribution_method,
+                },
+            )
+        raise AssertionError(f"Unexpected endpoint: {url}")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()\n"
+    ).run(timeout=15)
+    assert not app.exception
+    assert called_endpoints == [
+        "http://127.0.0.1:8123/explain",
+        "http://127.0.0.1:8123/predict",
+        "http://127.0.0.1:8123/explain",
+    ]
+    assert any("2. Account dossier" in s.value for s in app.subheader)
+    assert len(app.dataframe) >= 2
+
+    # When API errors mid-session, page falls back silently with no exception
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, *, json, timeout: FakeResp(500, {"detail": "boom"}),
+    )
+    app_fallback = AppTest.from_string(
+        "from final_project.dashboard.pages.retention_triage import render_retention_triage_page\n"
+        "render_retention_triage_page()\n"
+    ).run(timeout=15)
+    assert not app_fallback.exception
+    assert any("2. Account dossier" in s.value for s in app_fallback.subheader)
+    assert len(app_fallback.dataframe) >= 2
