@@ -1727,6 +1727,10 @@ def test_evaluate_what_if_scenario_immutability_validation_and_shap_shifts(
 ) -> None:
     """Verify 5-lever What-If engine immutability, non-lever filtering, validation, and top-k SHAP shifts."""
     from copy import deepcopy
+    from final_project.analytics import (
+        apply_what_if_overrides,
+        compute_top_shap_shifts,
+    )
     from final_project.dashboard.state import (
         SHAPShiftEntry,
         WHAT_IF_LEVERS,
@@ -1815,6 +1819,21 @@ def test_evaluate_what_if_scenario_immutability_validation_and_shap_shifts(
     assert abs_deltas == sorted(abs_deltas, reverse=True)
     for entry in res_save.top_shap_shifts:
         assert entry.delta_shap == pytest.approx(entry.after_shap - entry.before_shap)
+    assert (
+        compute_top_shap_shifts(res_save.before_explanation, res_save.after_explanation, top_n=3)
+        == res_save.top_shap_shifts
+    )
+    with pytest.raises(ValueError, match="top_n"):
+        compute_top_shap_shifts(res_save.before_explanation, res_save.after_explanation, top_n=-1)
+
+    applied = apply_what_if_overrides(
+        base_profile,
+        {"contract": "One year", "monthly_charges": 80, "tenure_months": 99.0},
+    )
+    assert applied["contract"] == "One year"
+    assert applied["monthly_charges"] == 80.0
+    assert applied["tenure_months"] == base_profile["tenure_months"]
+    assert base_profile == snapshot
 
     # 3. Canonical lever validation errors
     with pytest.raises(ValueError, match="contract"):
@@ -3578,6 +3597,30 @@ def test_evaluate_what_if_via_api_or_local_and_fallbacks(
     assert res_standalone.after_prob == pytest.approx(local_expected.after_prob)
     assert res_standalone.after_tier == local_expected.after_tier
     assert res_standalone.top_shap_shifts == local_expected.top_shap_shifts
+
+    # 5. API mode validates What-If overrides identically to local path before making any HTTP call
+    with pytest.raises(ValueError, match="contract"):
+        evaluate_what_if_via_api_or_local(
+            base_profile,
+            {"contract": "Three year"},
+            bundle=bundle,
+            base_explanation=base_explanation,
+            explainer=explainer,
+            top_k_shifts=3,
+            use_api=True,
+            api_url="http://127.0.0.1:8000",
+        )
+    with pytest.raises(ValueError, match="monthly_charges"):
+        evaluate_what_if_via_api_or_local(
+            base_profile,
+            {"monthly_charges": -5.0},
+            bundle=bundle,
+            base_explanation=base_explanation,
+            explainer=explainer,
+            top_k_shifts=3,
+            use_api=True,
+            api_url="http://127.0.0.1:8000",
+        )
 
 
 def test_retention_triage_page_routes_through_api_when_connected_and_falls_back(

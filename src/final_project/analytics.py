@@ -428,6 +428,18 @@ def _validate_what_if_override(key: str, value: Any) -> Any:
     return value
 
 
+def apply_what_if_overrides(
+    base_profile: dict[str, Any],
+    overrides: dict[str, Any],
+) -> dict[str, Any]:
+    """Return a copy of base_profile with validated What-If lever overrides applied."""
+    modified_profile = dict(base_profile)
+    for lever in WHAT_IF_LEVERS:
+        if lever in overrides:
+            modified_profile[lever] = _validate_what_if_override(lever, overrides[lever])
+    return modified_profile
+
+
 def _explanation_parent_shap_map(explanation: CustomerExplanation) -> dict[str, float]:
     """Aggregate signed parent-feature SHAP contributions from a CustomerExplanation."""
     shap_map: dict[str, float] = {}
@@ -436,6 +448,32 @@ def _explanation_parent_shap_map(explanation: CustomerExplanation) -> dict[str, 
     for feat, val in explanation.protective_factors:
         shap_map[feat] = shap_map.get(feat, 0.0) + float(val)
     return shap_map
+
+
+def compute_top_shap_shifts(
+    before_explanation: CustomerExplanation,
+    after_explanation: CustomerExplanation,
+    top_n: int = 3,
+) -> list[SHAPShiftEntry]:
+    """Compute top-N signed parent-feature SHAP shifts between before and after explanations."""
+    if top_n < 0:
+        raise ValueError(f"top_n must be >= 0, got {top_n!r}")
+
+    before_map = _explanation_parent_shap_map(before_explanation)
+    after_map = _explanation_parent_shap_map(after_explanation)
+
+    all_features = sorted(set(before_map) | set(after_map))
+    shifts = [
+        SHAPShiftEntry(
+            feature=feat,
+            before_shap=before_map.get(feat, 0.0),
+            after_shap=after_map.get(feat, 0.0),
+            delta_shap=after_map.get(feat, 0.0) - before_map.get(feat, 0.0),
+        )
+        for feat in all_features
+    ]
+    shifts.sort(key=lambda entry: (-abs(entry.delta_shap), entry.feature))
+    return shifts[:top_n]
 
 
 def evaluate_what_if_scenario(
@@ -451,10 +489,7 @@ def evaluate_what_if_scenario(
     if top_k_shifts < 0:
         raise ValueError(f"top_k_shifts must be >= 0, got {top_k_shifts!r}")
 
-    modified_profile = dict(base_profile)
-    for lever in WHAT_IF_LEVERS:
-        if lever in overrides:
-            modified_profile[lever] = _validate_what_if_override(lever, overrides[lever])
+    modified_profile = apply_what_if_overrides(base_profile, overrides)
 
     before_df = encode_raw_profile(base_profile)
     after_df = encode_raw_profile(modified_profile)
@@ -476,21 +511,6 @@ def evaluate_what_if_scenario(
     )
     after_exp = explain_customer_instance(bundle.model, after_df, explainer=explainer)
 
-    before_map = _explanation_parent_shap_map(resolved_before_exp)
-    after_map = _explanation_parent_shap_map(after_exp)
-
-    all_features = sorted(set(before_map) | set(after_map))
-    shifts = [
-        SHAPShiftEntry(
-            feature=feat,
-            before_shap=before_map.get(feat, 0.0),
-            after_shap=after_map.get(feat, 0.0),
-            delta_shap=after_map.get(feat, 0.0) - before_map.get(feat, 0.0),
-        )
-        for feat in all_features
-    ]
-    shifts.sort(key=lambda entry: (-abs(entry.delta_shap), entry.feature))
-
     return WhatIfResult(
         before_prob=before_prob,
         after_prob=after_prob,
@@ -500,7 +520,7 @@ def evaluate_what_if_scenario(
         cutoff=cutoff,
         before_explanation=resolved_before_exp,
         after_explanation=after_exp,
-        top_shap_shifts=shifts[:top_k_shifts],
+        top_shap_shifts=compute_top_shap_shifts(resolved_before_exp, after_exp, top_n=top_k_shifts),
     )
 
 

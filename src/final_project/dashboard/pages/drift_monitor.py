@@ -396,6 +396,19 @@ def generate_sample_decay_curve(decay_rate: float = 0.85, n_weeks: int = 8) -> g
     return fig
 
 
+def _extract_in_memory_frames(
+    in_memory: SimulationRunResults,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[int, dict[str, Any]]]:
+    """Return defensive copies of drift metrics, PSI matrix, and empty retraining logs."""
+    drift_df = in_memory.drift_metrics.copy()
+    psi_matrix = (
+        in_memory.psi_matrix.copy()
+        if in_memory.psi_matrix is not None
+        else pd.DataFrame()
+    )
+    return drift_df, psi_matrix, {}
+
+
 def render_drift_section() -> None:
     """Render the Drift & Retraining Operations section (composable inside Model & drift ops)."""
     default_config = SimulationConfig()
@@ -404,13 +417,7 @@ def render_drift_section() -> None:
     using_in_memory = in_memory is not None
 
     if in_memory is not None:
-        drift_df = in_memory.drift_metrics.copy()
-        psi_matrix = (
-            in_memory.psi_matrix.copy()
-            if in_memory.psi_matrix is not None
-            else pd.DataFrame()
-        )
-        retraining_logs: dict[int, dict[str, Any]] = {}
+        drift_df, psi_matrix, retraining_logs = _extract_in_memory_frames(in_memory)
     else:
         drift_df = load_drift_metrics()
         psi_matrix = load_feature_psi_matrix()
@@ -427,13 +434,7 @@ def render_drift_section() -> None:
                     st.session_state[_IN_MEMORY_CONFIG_KEY] = active_config
             if in_memory is None:
                 return
-            drift_df = in_memory.drift_metrics.copy()
-            psi_matrix = (
-                in_memory.psi_matrix.copy()
-                if in_memory.psi_matrix is not None
-                else pd.DataFrame()
-            )
-            retraining_logs = {}
+            drift_df, psi_matrix, retraining_logs = _extract_in_memory_frames(in_memory)
             using_in_memory = True
 
     available_weeks = sorted(int(w) for w in drift_df["week"].dropna().unique())
