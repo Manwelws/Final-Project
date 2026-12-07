@@ -671,6 +671,9 @@ uv run churn serve --port 8000 --host 0.0.0.0
 
 # 7. Launch interactive Streamlit Operations Dashboard
 uv run churn dashboard --port 8501 --host 0.0.0.0
+
+# 8. Launch FastAPI + Streamlit Dashboard together (loads .env, waits for /ready)
+uv run churn demo --api-port 8000 --dashboard-port 8501
 ```
 
 ---
