@@ -55,6 +55,10 @@ STALE_REGRESSION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("retired High Risk New Customer synthetic preset", re.compile(r"High Risk New Customer")),
     ("stale 251/251 test count", re.compile(r"\b251/251\b")),
     ("stale 269/269 test count", re.compile(r"\b269/269\b")),
+    (
+        "retired glassmorphism design system reference",
+        re.compile(r"glassmorphism design system", re.IGNORECASE),
+    ),
 )
 
 FILE_URI_PATTERN = re.compile(r"file:///", re.IGNORECASE)
@@ -412,10 +416,10 @@ def test_no_retired_paths_or_stale_regressions_in_living_docs() -> None:
     errors = validate_retired_paths_and_regressions(md_files)
     assert not errors, "Retired path / stale regression violations:\n" + "\n".join(errors)
 
+
+def test_presentation_guide_contains_current_storyboard_and_preflight_tokens() -> None:
+    """docs/presentation.md contains the current 3-view, persona, Copilot, and pre-flight tokens."""
     pres_text = (REPO_ROOT / "docs/presentation.md").read_text(encoding="utf-8")
-    assert "glassmorphism design system" not in pres_text.lower(), (
-        "docs/presentation.md still references the retired glassmorphism design system"
-    )
     required_presentation_tokens = (
         "Executive overview",
         "Customer triage",
@@ -433,7 +437,7 @@ def test_no_retired_paths_or_stale_regressions_in_living_docs() -> None:
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
         "GROQ_API_KEY",
-        "276/276",
+        "277/277",
     )
     for token in required_presentation_tokens:
         assert token in pres_text, f"docs/presentation.md is missing required token '{token}'"

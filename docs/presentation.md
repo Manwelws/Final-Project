@@ -286,7 +286,7 @@ Run these checks from the repository root **at least 30 minutes before presentin
   uv run pytest -q
   uv run churn demo
   ```
-  Confirm `ruff` exits `0`, `pytest` passes **276/276** (including `tests/test_demo_readiness.py`), FastAPI `/ready` returns `200 OK`, and the Streamlit header badge shows **`API Connected`**.
+  Confirm `ruff` exits `0`, `pytest` passes **277/277** (including `tests/test_demo_readiness.py`), FastAPI `/ready` returns `200 OK`, and the Streamlit header badge shows **`API Connected`**.
 
 ### 2. Cloud LLM API Key & Fail-Fast Provider Chain Check
 Verify `.env` (auto-loaded by `uv run churn demo`) exposes at least one live key for the fail-fast provider chain (`Gemini 2.5 Flash → OpenRouter → Groq`):
@@ -310,7 +310,7 @@ Verify `.env` (auto-loaded by `uv run churn demo`) exposes at least one live key
 ## 🛠️ Verification Checklist for Presentation Day
 
 - [x] Lint clean: `uv run ruff check .`.
-- [x] Test suite passing: `uv run pytest -q` (**276/276 passing** across 27 modules, including `tests/test_demo_readiness.py`).
+- [x] Test suite passing: `uv run pytest -q` (**277/277 passing** across 27 modules, including `tests/test_demo_readiness.py`).
 - [x] Single-command demo launcher verified: `uv run churn demo` (FastAPI `/ready` gate + Streamlit `API Connected` badge + clean teardown).
 - [x] Retraining simulator operational: `uv run churn simulate` / `uv run python notebooks/simulate_retraining.py`.
 - [x] Docker build verified: `docker compose build`.

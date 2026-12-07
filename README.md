@@ -6,7 +6,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40+-FF4B4B.svg)](https://streamlit.io)
 [![MLflow](https://img.shields.io/badge/MLflow-Tracking-0194E2.svg)](https://mlflow.org)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com)
-[![Test Suite](https://img.shields.io/badge/tests-276%2F276%20passing-brightgreen.svg)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-277%2F277%20passing-brightgreen.svg)](tests/)
 
 An enterprise-grade, closed-loop machine learning engineering system designed to detect telecom customer churn, optimize financial intervention economics, explain predictions to frontline retention specialists in real time, and continuously retrain models under covariate and concept drift.
 
@@ -652,7 +652,7 @@ uv run python notebooks/simulate_retraining.py
 ### 7. Run Automated Test Suite
 
 ```bash
-# Run all 276 automated tests
+# Run all 277 automated tests
 uv run pytest -q
 ```
 
@@ -778,7 +778,7 @@ ChurnOps includes a grounded, read-only **Operations & Retention Copilot** expos
 │       ├── styles.py             # Light-mode design tokens & formatters
 │       ├── state.py              # Cached loaders, ROI & What-If engine
 │       └── pages/                # Executive overview, Customer triage, Model & drift ops
-├── tests/                        # 276 automated pytest test cases across 27 modules (incl. test_demo_readiness.py)
+├── tests/                        # 277 automated pytest test cases across 27 modules (incl. test_demo_readiness.py)
 ├── docs/
 │   ├── architecture.md           # Canonical system architecture
 │   ├── presentation.md           # Slide deck & defense runbook
