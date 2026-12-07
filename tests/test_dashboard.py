@@ -2787,6 +2787,200 @@ def test_copilot_header_controls_and_three_pages_wiring(
         assert opened_pages == [expected_page]
 
 
+def test_run_and_clear_in_memory_simulation_helpers(tmp_path, monkeypatch) -> None:
+    """Verify in-memory simulation helper passes custom SimulationConfig with save_artifacts=False and reset clears state."""
+    from final_project.dashboard.pages import drift_monitor
+    from final_project.simulation import SimulationConfig, SimulationRunResults
+
+    monkeypatch.chdir(tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_run_simulation(*, config=None, save_artifacts: bool = True, verbose: bool = True, **kwargs):
+        captured["config"] = config
+        captured["save_artifacts"] = save_artifacts
+        captured["verbose"] = verbose
+        return SimulationRunResults(
+            drift_metrics=pd.DataFrame([{"week": 1, "retrained": False}]),
+            retrained_weeks=[],
+            final_never_retrain_auc=0.83,
+            final_retrain_auc_recent=0.84,
+            artifacts_saved=False,
+            final_never_retrain_auc_live=0.81,
+            psi_matrix=pd.DataFrame({"Week 1": [0.02]}, index=["Tenure Months"]),
+        )
+
+    monkeypatch.setattr(drift_monitor, "run_simulation", fake_run_simulation)
+
+    result, cfg = drift_monitor.run_in_memory_simulation(
+        sample_decay_rate=0.70,
+        auc_drop_threshold=0.03,
+        drift_start_week=4,
+    )
+
+    assert captured["save_artifacts"] is False
+    assert captured["verbose"] is False
+    assert isinstance(captured["config"], SimulationConfig)
+    assert cfg.sample_decay_rate == pytest.approx(0.70)
+    assert cfg.auc_drop_threshold == pytest.approx(0.03)
+    assert cfg.drift_start_week == 4
+    assert result.artifacts_saved is False
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "models").exists()
+
+    state: dict[str, object] = {
+        "in_memory_drift_result": result,
+        "in_memory_drift_config": cfg,
+        drift_monitor.SIM_DECAY_RATE_KEY: 0.70,
+        drift_monitor.SIM_AUC_TOLERANCE_KEY: 0.03,
+        drift_monitor.SIM_DRIFT_ONSET_KEY: 4,
+    }
+    drift_monitor.clear_in_memory_simulation(state)
+    defaults = SimulationConfig()
+    assert "in_memory_drift_result" not in state
+    assert "in_memory_drift_config" not in state
+    assert state[drift_monitor.SIM_DECAY_RATE_KEY] == pytest.approx(defaults.sample_decay_rate)
+    assert state[drift_monitor.SIM_AUC_TOLERANCE_KEY] == pytest.approx(defaults.auc_drop_threshold)
+    assert state[drift_monitor.SIM_DRIFT_ONSET_KEY] == defaults.drift_start_week
+
+
+def test_drift_monitor_simulation_settings_popover_rerun_and_reset(
+    tmp_path, monkeypatch, synthetic_simulation_artifacts, synthetic_reference_and_live
+) -> None:
+    """Verify Simulation settings popover overrides disk run in-memory, leaves disk untouched, and resets cleanly."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from final_project.dashboard.pages import drift_monitor
+    from final_project.dashboard.state import (
+        load_drift_metrics,
+        load_feature_psi_matrix,
+        load_retraining_logs,
+    )
+    from final_project.simulation import SimulationRunResults
+
+    monkeypatch.chdir(tmp_path)
+    load_drift_metrics.clear()
+    load_feature_psi_matrix.clear()
+    load_retraining_logs.clear()
+
+    drift_csv_path, _ = synthetic_simulation_artifacts
+    original_csv_bytes = Path(drift_csv_path).read_bytes()
+
+    captured_calls: list[dict[str, object]] = []
+    captured_timeline_onset: list[int | None] = []
+
+    orig_timeline = drift_monitor.generate_drift_timeline_chart
+
+    def spy_timeline(df, *, drift_start_week=None):
+        captured_timeline_onset.append(drift_start_week)
+        return orig_timeline(df, drift_start_week=drift_start_week)
+
+    custom_df = pd.DataFrame(
+        [
+            {
+                "week": w,
+                "n_labeled": 0 if w <= 2 else (w - 2) * 300,
+                "psi_mean": 0.01 if w < 4 else 0.21,
+                "psi_max": 0.04 if w < 4 else 2.60,
+                "psi_status": "Stable" if w < 4 else "Significant Shift (Drift Detected)",
+                "never_retrain_auc_live": None if w <= 2 else 0.80,
+                "retrain_model_auc_recent": None if w <= 2 else (0.76 if w == 6 else 0.85),
+                "best_retrain_auc": None if w <= 2 else 0.86,
+                "retrained": w == 6,
+                "trigger_reason": "performance decay" if w == 6 else "monitoring",
+            }
+            for w in range(1, 9)
+        ]
+    )
+    custom_psi = pd.DataFrame(
+        {f"Week {w}": [0.02 if w < 4 else 2.60] for w in range(1, 9)},
+        index=["Monthly Charges"],
+    )
+
+    def fake_run_simulation(*, config=None, save_artifacts: bool = True, verbose: bool = True, **kwargs):
+        captured_calls.append(
+            {"config": config, "save_artifacts": save_artifacts, "verbose": verbose}
+        )
+        return SimulationRunResults(
+            drift_metrics=custom_df,
+            retrained_weeks=[6],
+            final_never_retrain_auc=0.82,
+            final_retrain_auc_recent=0.85,
+            artifacts_saved=False,
+            final_never_retrain_auc_live=0.80,
+            psi_matrix=custom_psi,
+        )
+
+    monkeypatch.setattr(drift_monitor, "run_simulation", fake_run_simulation)
+    monkeypatch.setattr(drift_monitor, "generate_drift_timeline_chart", spy_timeline)
+
+    app = AppTest.from_string(
+        "from final_project.dashboard.pages.drift_monitor import render_drift_monitor_page\n"
+        "render_drift_monitor_page()"
+    ).run(timeout=10)
+    assert not app.exception
+
+    # Locate the 3 Simulation settings sliders by key
+    decay_slider = app.slider(key=drift_monitor.SIM_DECAY_RATE_KEY)
+    tol_slider = app.slider(key=drift_monitor.SIM_AUC_TOLERANCE_KEY)
+    onset_slider = app.slider(key=drift_monitor.SIM_DRIFT_ONSET_KEY)
+    assert decay_slider.value == pytest.approx(0.85)
+    assert tol_slider.value == pytest.approx(0.05)
+    assert onset_slider.value == 5
+
+    # Verify glossary-compliant help tooltips (non-empty and zero banned terms)
+    for slider in (decay_slider, tol_slider, onset_slider):
+        help_text = (slider.help or "").lower()
+        assert help_text
+        for banned in ("feature drift", "data drift", "model decay", "label delay", "feedback delay", "expanding window", "sliding window"):
+            assert banned not in help_text
+
+    # Change all 3 knobs and click "Re-run simulation"
+    decay_slider.set_value(0.70)
+    tol_slider.set_value(0.03)
+    onset_slider.set_value(4)
+    rerun_btn = app.button(key="rerun_in_memory_sim")
+    assert rerun_btn.label == "Re-run simulation"
+    rerun_btn.click().run(timeout=10)
+    assert not app.exception
+
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["save_artifacts"] is False
+    assert captured_calls[0]["verbose"] is False
+    active_cfg = captured_calls[0]["config"]
+    assert active_cfg.sample_decay_rate == pytest.approx(0.70)
+    assert active_cfg.auc_drop_threshold == pytest.approx(0.03)
+    assert active_cfg.drift_start_week == 4
+
+    # In-memory override takes precedence over committed disk CSV
+    assert "in_memory_drift_result" in app.session_state
+    assert "in_memory_drift_config" in app.session_state
+    assert captured_timeline_onset[-1] == 4
+    trigger_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert "Week 6" in (trigger_metric.delta or "")
+    assert "0.03" in (trigger_metric.help or "")
+    assert any("in-memory" in c.value.lower() for c in app.caption)
+
+    # Disk artifacts remain completely untouched
+    assert Path(drift_csv_path).read_bytes() == original_csv_bytes
+
+    # Click "Reset to default" -> clears in-memory override and restores defaults & disk run
+    reset_btn = app.button(key="reset_in_memory_sim")
+    assert reset_btn.label == "Reset to default"
+    reset_btn.click().run(timeout=10)
+    assert not app.exception
+    assert "in_memory_drift_result" not in app.session_state
+    assert "in_memory_drift_config" not in app.session_state
+    assert app.slider(key=drift_monitor.SIM_DECAY_RATE_KEY).value == pytest.approx(0.85)
+    assert app.slider(key=drift_monitor.SIM_AUC_TOLERANCE_KEY).value == pytest.approx(0.05)
+    assert app.slider(key=drift_monitor.SIM_DRIFT_ONSET_KEY).value == 5
+    assert captured_timeline_onset[-1] == 5
+    restored_metric = next(m for m in app.metric if m.label == "Performance Decay Trigger")
+    assert "Week 7" in (restored_metric.delta or "")
+    assert "0.05" in (restored_metric.help or "")
+
+
+
+
 
 
 
