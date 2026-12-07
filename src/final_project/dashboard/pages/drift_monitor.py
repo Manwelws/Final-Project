@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from datetime import date, timedelta
 import re
 from typing import Any
@@ -29,10 +30,43 @@ from final_project.dashboard.styles import (
     style_plotly_figure,
 )
 from final_project.domain.policies import DriftPolicy
-from final_project.simulation import SimulationConfig, run_simulation
+from final_project.simulation import SimulationConfig, SimulationRunResults, run_simulation
 
 _SIMULATION_START_DATE = date(2026, 1, 5)
 _WEEK_NUM_PATTERN = re.compile(r"(\d+)")
+
+SIM_DECAY_RATE_KEY = "sim_sample_decay_rate"
+SIM_AUC_TOLERANCE_KEY = "sim_auc_drop_threshold"
+SIM_DRIFT_ONSET_KEY = "sim_drift_start_week"
+_IN_MEMORY_RESULT_KEY = "in_memory_drift_result"
+_IN_MEMORY_CONFIG_KEY = "in_memory_drift_config"
+
+
+def run_in_memory_simulation(
+    *,
+    sample_decay_rate: float = 0.85,
+    auc_drop_threshold: float = 0.05,
+    drift_start_week: int = 5,
+) -> tuple[SimulationRunResults, SimulationConfig]:
+    """Execute the 8-week drift simulation strictly in memory without mutating disk artifacts."""
+    config = SimulationConfig(
+        sample_decay_rate=float(sample_decay_rate),
+        auc_drop_threshold=float(auc_drop_threshold),
+        drift_start_week=int(drift_start_week),
+    )
+    result = run_simulation(config=config, save_artifacts=False, verbose=False)
+    return result, config
+
+
+def clear_in_memory_simulation(session_state: MutableMapping[str, Any] | None = None) -> None:
+    """Clear the in-memory simulation override and restore default SimulationConfig knob values."""
+    state = st.session_state if session_state is None else session_state
+    defaults = SimulationConfig()
+    state.pop(_IN_MEMORY_RESULT_KEY, None)
+    state.pop(_IN_MEMORY_CONFIG_KEY, None)
+    state[SIM_DECAY_RATE_KEY] = float(defaults.sample_decay_rate)
+    state[SIM_AUC_TOLERANCE_KEY] = float(defaults.auc_drop_threshold)
+    state[SIM_DRIFT_ONSET_KEY] = int(defaults.drift_start_week)
 
 RETRAINING_EVENTS_COLUMNS: list[str] = [
     "Triggered Week",
@@ -364,41 +398,52 @@ def generate_sample_decay_curve(decay_rate: float = 0.85, n_weeks: int = 8) -> g
 
 def render_drift_section() -> None:
     """Render the Drift & Retraining Operations section (composable inside Model & drift ops)."""
-    drift_df = load_drift_metrics()
-    psi_matrix = load_feature_psi_matrix()
-    retraining_logs = load_retraining_logs()
-    using_in_memory = False
+    default_config = SimulationConfig()
+    in_memory = st.session_state.get(_IN_MEMORY_RESULT_KEY)
+    active_config: SimulationConfig = st.session_state.get(_IN_MEMORY_CONFIG_KEY) or default_config
+    using_in_memory = in_memory is not None
 
-    if drift_df.empty:
-        in_memory = st.session_state.get("in_memory_drift_result")
-        if in_memory is None:
-            st.info(
-                "No drift simulation artifacts found in `data/drift/drift_metrics.csv`. "
-                "Run `uv run churn simulate` from the project root, or launch an ephemeral in-memory simulation below."
-            )
-            if st.button("Run 8-week simulation now", type="primary", key="run_in_memory_sim"):
-                with st.spinner("Running 8-week streaming drift simulation in memory…"):
-                    in_memory = run_simulation(save_artifacts=False)
-                    st.session_state["in_memory_drift_result"] = in_memory
-        if in_memory is None:
-            return
+    if in_memory is not None:
         drift_df = in_memory.drift_metrics.copy()
         psi_matrix = (
             in_memory.psi_matrix.copy()
             if in_memory.psi_matrix is not None
             else pd.DataFrame()
         )
-        retraining_logs = {}
-        using_in_memory = True
+        retraining_logs: dict[int, dict[str, Any]] = {}
+    else:
+        drift_df = load_drift_metrics()
+        psi_matrix = load_feature_psi_matrix()
+        retraining_logs = load_retraining_logs()
+        if drift_df.empty:
+            st.info(
+                "No drift simulation artifacts found in `data/drift/drift_metrics.csv`. "
+                "Run `uv run churn simulate` from the project root, or launch an ephemeral in-memory simulation below."
+            )
+            if st.button("Run 8-week simulation now", type="primary", key="run_in_memory_sim"):
+                with st.spinner("Running 8-week streaming drift simulation in memory…"):
+                    in_memory, active_config = run_in_memory_simulation()
+                    st.session_state[_IN_MEMORY_RESULT_KEY] = in_memory
+                    st.session_state[_IN_MEMORY_CONFIG_KEY] = active_config
+            if in_memory is None:
+                return
+            drift_df = in_memory.drift_metrics.copy()
+            psi_matrix = (
+                in_memory.psi_matrix.copy()
+                if in_memory.psi_matrix is not None
+                else pd.DataFrame()
+            )
+            retraining_logs = {}
+            using_in_memory = True
 
     available_weeks = sorted(int(w) for w in drift_df["week"].dropna().unique())
     if not available_weeks:
         st.info("Drift metrics file contains no weekly records. Run `uv run churn simulate` to regenerate.")
         return
 
-    # Prominent Timeline Scrubber & Status Badge
+    # Prominent Timeline Scrubber, Simulation Settings Popover & Status Badge
     with st.container(border=True):
-        scrub_col, badge_col = st.columns([4, 1], vertical_alignment="center")
+        scrub_col, settings_col, badge_col = st.columns([3.5, 1.3, 1.0], vertical_alignment="center")
         with scrub_col:
             selected_week = st.select_slider(
                 "Timeline Scrubber — inspect monitoring state as of",
@@ -408,13 +453,90 @@ def render_drift_section() -> None:
                 key="drift_timeline_week",
                 help="Slices all KPIs, charts, and retraining logs to show only information known by the selected week.",
             )
+        with settings_col:
+            with st.popover("Simulation settings", icon=":material/tune:", width="stretch"):
+                st.caption(
+                    "Re-run the 8-week simulation strictly in memory without writing to committed disk artifacts."
+                )
+                decay_kwargs: dict[str, Any] = (
+                    {}
+                    if SIM_DECAY_RATE_KEY in st.session_state
+                    else {"value": float(active_config.sample_decay_rate)}
+                )
+                tol_kwargs: dict[str, Any] = (
+                    {}
+                    if SIM_AUC_TOLERANCE_KEY in st.session_state
+                    else {"value": float(active_config.auc_drop_threshold)}
+                )
+                onset_kwargs: dict[str, Any] = (
+                    {}
+                    if SIM_DRIFT_ONSET_KEY in st.session_state
+                    else {"value": int(active_config.drift_start_week)}
+                )
+                sim_decay_rate = st.slider(
+                    "Exponential Sample Decay rate",
+                    min_value=0.50,
+                    max_value=1.00,
+                    step=0.05,
+                    key=SIM_DECAY_RATE_KEY,
+                    help="Weekly discount factor applied to older labeled samples during retraining so post-drift observations steer updates.",
+                    **decay_kwargs,
+                )
+                sim_auc_tolerance = st.slider(
+                    "Performance Decay Trigger tolerance",
+                    min_value=0.02,
+                    max_value=0.10,
+                    step=0.01,
+                    key=SIM_AUC_TOLERANCE_KEY,
+                    help="Minimum drop below historical peak Live AUC required to fire supervised retraining.",
+                    **tol_kwargs,
+                )
+                sim_drift_onset = st.slider(
+                    "Drift onset week",
+                    min_value=3,
+                    max_value=6,
+                    step=1,
+                    key=SIM_DRIFT_ONSET_KEY,
+                    help="Simulation week when Covariate Drift and Concept Drift begin affecting incoming customer batches.",
+                    **onset_kwargs,
+                )
+                btn_run_col, btn_reset_col = st.columns(2)
+                with btn_run_col:
+                    rerun_clicked = st.button(
+                        "Re-run simulation",
+                        type="primary",
+                        width="stretch",
+                        key="rerun_in_memory_sim",
+                    )
+                with btn_reset_col:
+                    st.button(
+                        "Reset to default",
+                        type="secondary",
+                        width="stretch",
+                        key="reset_in_memory_sim",
+                        on_click=clear_in_memory_simulation,
+                    )
+                if rerun_clicked:
+                    with st.spinner("Running custom 8-week simulation in memory…"):
+                        new_result, new_config = run_in_memory_simulation(
+                            sample_decay_rate=sim_decay_rate,
+                            auc_drop_threshold=sim_auc_tolerance,
+                            drift_start_week=sim_drift_onset,
+                        )
+                        st.session_state[_IN_MEMORY_RESULT_KEY] = new_result
+                        st.session_state[_IN_MEMORY_CONFIG_KEY] = new_config
+                    st.rerun()
         sliced_drift = slice_drift_to_week(drift_df, selected_week)
         sliced_psi = slice_psi_matrix_to_week(psi_matrix, selected_week)
         badge_label, badge_color = _resolve_status_badge(sliced_drift)
         with badge_col:
             st.badge(badge_label, color=badge_color)
             if using_in_memory:
-                st.caption("In-memory run")
+                st.caption(
+                    f"In-memory run · W{active_config.drift_start_week} · "
+                    f"tol {active_config.auc_drop_threshold:.2f} · "
+                    f"decay {active_config.sample_decay_rate:.2f}"
+                )
 
     # Compute week-sliced KPI metrics
     retrain_weeks = (
@@ -455,7 +577,7 @@ def render_drift_section() -> None:
         if "n_labeled" in sliced_drift.columns and pd.notna(sliced_drift["n_labeled"].iloc[-1])
         else 0
     )
-    label_lag_weeks = SimulationConfig().label_delay_weeks
+    label_lag_weeks = active_config.label_delay_weeks
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -483,7 +605,7 @@ def render_drift_section() -> None:
             delta=f"Triggered Week {', '.join(str(w) for w in retrain_weeks)}" if retrain_weeks else "Monitoring",
             delta_color="normal" if retrain_weeks else "off",
             border=True,
-            help="Supervised decision rule that fires retraining when recent Live AUC drops more than 0.05 below historical peak Live AUC.",
+            help=f"Supervised decision rule that fires retraining when recent Live AUC drops more than {active_config.auc_drop_threshold:.2f} below historical peak Live AUC.",
         )
     with c4:
         st.metric(
@@ -498,11 +620,15 @@ def render_drift_section() -> None:
     # Dual Monitoring Timeline Chart
     st.subheader("Dual Monitoring & Retraining Architecture")
     st.caption(
-        f"Showing telemetry through {format_week_label(selected_week)}. "
+        f"Showing telemetry through {format_week_label(selected_week)} "
+        f"(drift onset Week {active_config.drift_start_week}, trigger tolerance {active_config.auc_drop_threshold:.2f}). "
         "Unsupervised Population Stability Index (PSI) alerts immediately on incoming features; "
         "supervised retraining waits for Label Lag release."
     )
-    fig_timeline = generate_drift_timeline_chart(sliced_drift)
+    fig_timeline = generate_drift_timeline_chart(
+        sliced_drift,
+        drift_start_week=active_config.drift_start_week,
+    )
     st.plotly_chart(
         fig_timeline,
         width="stretch",
@@ -549,8 +675,8 @@ def render_drift_section() -> None:
             decay_rate_slider = st.slider(
                 "Exponential Sample Decay factor",
                 0.50,
-                0.99,
-                0.85,
+                1.00,
+                float(active_config.sample_decay_rate),
                 0.05,
                 help="Discount factor applied per week of sample age (w = rate^weeks_old) during retraining.",
             )
@@ -564,7 +690,7 @@ def render_drift_section() -> None:
             st.markdown("##### ADR 0001 Weighting Rationale")
             st.markdown(
                 f"""
-                - **Post-drift adaptation**: After Covariate Drift and Concept Drift begin at Week 5, older batches reflect stale patterns.
+                - **Post-drift adaptation**: After Covariate Drift and Concept Drift begin at Week {active_config.drift_start_week}, older batches reflect stale patterns.
                 - **Exponential Sample Decay (`{decay_rate_slider:.2f}^weeks_old`)**: Retains historical volume while downweighting older weeks so recent post-drift labels steer decision boundaries.
                 - **Effective weight**: At rate **{decay_rate_slider:.2f}**, 4-week-old samples receive **{decay_rate_slider**4:.1%}** weight relative to current-week samples.
                 """
