@@ -54,6 +54,7 @@ STALE_REGRESSION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("retired 5-Page Application Shell reference", re.compile(r"5-Page Application Shell", re.IGNORECASE)),
     ("retired High Risk New Customer synthetic preset", re.compile(r"High Risk New Customer")),
     ("stale 251/251 test count", re.compile(r"\b251/251\b")),
+    ("stale 269/269 test count", re.compile(r"\b269/269\b")),
 )
 
 FILE_URI_PATTERN = re.compile(r"file:///", re.IGNORECASE)
@@ -432,7 +433,7 @@ def test_no_retired_paths_or_stale_regressions_in_living_docs() -> None:
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
         "GROQ_API_KEY",
-        "269/269",
+        "276/276",
     )
     for token in required_presentation_tokens:
         assert token in pres_text, f"docs/presentation.md is missing required token '{token}'"
