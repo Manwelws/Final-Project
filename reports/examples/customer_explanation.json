@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-03T12:32:14.766852+00:00",
+  "model": {
+    "path": "models/model.joblib",
+    "algorithm": "RandomForestClassifier",
+    "optimal_threshold": 0.1
+  },
+  "customer": {
+    "row_index": 249,
+    "churn_probability": 1.0,
+    "base_value": 0.2668264110756124,
+    "attribution_method": "exact",
+    "risk_drivers": [
+      [
+        "Tenure Months",
+        0.174
+      ],
+      [
+        "Total Charges",
+        0.1344
+      ],
+      [
+        "Contract",
+        0.1299
+      ],
+      [
+        "Internet Service",
+        0.1219
+      ],
+      [
+        "Payment Method",
+        0.0551
+      ]
+    ],
+    "protective_factors": [
+      [
+        "Streaming TV",
+        -0.0044
+      ],
+      [
+        "Streaming Movies",
+        -0.0044
+      ],
+      [
+        "Phone Service",
+        -0.0031
+      ],
+      [
+        "Partner",
+        -0.0002
+      ]
+    ],
+    "plain_language_drivers": [
+      "Short customer tenure increases churn risk (SHAP +0.174)",
+      "High total charges increases churn risk (SHAP +0.134)",
+      "Month-to-month contract increases churn risk (SHAP +0.130)",
+      "Fiber-optic internet service increases churn risk (SHAP +0.122)",
+      "Electronic-check payment method increases churn risk (SHAP +0.055)",
+      "Streaming TV usage reduces churn risk (SHAP -0.004)",
+      "Streaming movie usage reduces churn risk (SHAP -0.004)",
+      "Phone service reduces churn risk (SHAP -0.003)",
+      "Partner status reduces churn risk (SHAP -0.000)"
+    ],
+    "raw_shap_values": {
+      "Gender": 0.002828466346029574,
+      "Senior Citizen": 0.002765904729566897,
+      "Partner": -0.00017293524240391753,
+      "Dependents": 0.02895330618843913,
+      "Tenure Months": 0.1739662147884587,
+      "Phone Service": -0.003098475955177932,
+      "Multiple Lines": 6.189894245183915e-05,
+      "Online Security": 0.011667972156669783,
+      "Online Backup": 0.007001851964862676,
+      "Device Protection": 0.005769211288014938,
+      "Tech Support": 0.010523131354224901,
+      "Streaming TV": -0.004401410297634923,
+      "Streaming Movies": -0.00440397845331959,
+      "Paperless Billing": 0.01724201777781966,
+      "Monthly Charges": 0.03520159379256692,
+      "Total Charges": 0.13438447978924456,
+      "CLTV": 0.008002025927033852,
+      "Internet Service_DSL": 0.019906970881372953,
+      "Internet Service_Fiber optic": 0.0772739993431568,
+      "Internet Service_No": 0.024714569771877644,
+      "Contract_Month-to-month": 0.09406253484212752,
+      "Contract_One year": 0.008724069503862364,
+      "Contract_Two year": 0.027075501169205318,
+      "Payment Method_Bank transfer (automatic)": 0.0006482739062983729,
+      "Payment Method_Credit card (automatic)": 0.005743427944236085,
+      "Payment Method_Electronic check": 0.04731559651403739,
+      "Payment Method_Mailed check": 0.0014173699513648158
+    }
+  }
+}

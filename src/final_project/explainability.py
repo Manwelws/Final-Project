@@ -1,6 +1,6 @@
 """Model interpretability module using SHAP TreeExplainer with feature grouping."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,28 @@ KNOWN_PARENTS = [
     "Paperless Billing",
 ]
 
+DRIVER_LABELS: dict[str, str] = {
+    "Tenure Months": "Short customer tenure",
+    "Monthly Charges": "High monthly charges",
+    "Total Charges": "High total charges",
+    "Contract": "Month-to-month contract",
+    "Internet Service": "Fiber-optic internet service",
+    "Payment Method": "Electronic-check payment method",
+    "Paperless Billing": "Paperless billing",
+    "Online Security": "Lack of online security",
+    "Online Backup": "Lack of online backup",
+    "Device Protection": "Lack of device protection",
+    "Tech Support": "Lack of tech support",
+    "Streaming TV": "Streaming TV usage",
+    "Streaming Movies": "Streaming movie usage",
+    "Multiple Lines": "Multiple phone lines",
+    "Phone Service": "Phone service",
+    "Gender": "Gender",
+    "Partner": "Partner status",
+    "Dependents": "Dependents status",
+    "CLTV": "Customer lifetime value",
+}
+
 
 @dataclass(frozen=True)
 class ExplanationResult:
@@ -51,6 +73,7 @@ class CustomerExplanation:
     protective_factors: list[tuple[str, float]]  # Parent features protecting against churn (-)
     raw_shap_values: dict[str, float]
     attribution_method: str = "exact"
+    plain_language_drivers: list[str] = field(default_factory=list)
 
 
 def group_shap_by_parent_features(
@@ -112,9 +135,80 @@ def get_or_create_explainer(model: Any) -> Any:
     estimator = extract_tree_estimator(model)
     try:
         return shap.TreeExplainer(estimator)
-    except (TypeError, ValueError, AttributeError, Exception) as exc:
-        logger.debug("TreeExplainer initialization not supported for %s: %s", estimator.__class__.__name__, exc)
+    except Exception as exc:
+        logger.debug(
+            "TreeExplainer initialization not supported for %s: %s",
+            estimator.__class__.__name__,
+            exc,
+        )
         return None
+
+
+def _positive_class_index(model: Any, estimator: Any | None = None) -> int:
+    """Return the column index of the positive (churn) class.
+
+    Most sklearn classifiers expose sorted ``classes_`` (``[0, 1]``), but the index is
+    resolved explicitly so models with reversed or boolean labels still explain churn.
+    """
+    classes = getattr(model, "classes_", None)
+    if classes is None and estimator is not None:
+        classes = getattr(estimator, "classes_", None)
+    if classes is None:
+        return 1
+
+    values = list(classes)
+    try:
+        return values.index(1)
+    except ValueError:
+        pass
+    if len(values) == 2:
+        return 1
+    raise ValueError(f"cannot locate positive churn class in classes_={values!r}")
+
+
+def _validate_input_width(
+    X: pd.DataFrame | np.ndarray,
+    feature_names: list[str] | None,
+    model: Any,
+    estimator: Any,
+) -> None:
+    """Validate feature-name alignment and model input width before SHAP computation."""
+    width = int(X.shape[1])
+    if feature_names is not None and len(feature_names) != width:
+        raise ValueError(
+            f"feature_names length ({len(feature_names)}) does not match input width ({width})"
+        )
+
+    expected = getattr(estimator, "n_features_in_", None)
+    if expected is None:
+        expected = getattr(model, "n_features_in_", None)
+    if expected is not None and int(expected) != width:
+        raise ValueError(
+            f"model expects {int(expected)} features but received {width}"
+        )
+
+
+def _extract_positive_class(exp: Any, positive_idx: int) -> tuple[np.ndarray, float, Any]:
+    """Select the positive-class SHAP matrix, base value, and Explanation object."""
+    values = np.asarray(exp.values)
+    base_values = getattr(exp, "base_values", 0.0)
+
+    if values.ndim == 3:
+        exp_positive = exp[:, :, positive_idx]
+        values = np.asarray(exp_positive.values)
+        base_values = getattr(exp_positive, "base_values", base_values)
+    else:
+        exp_positive = exp
+
+    base_array = np.asarray(base_values)
+    if base_array.ndim == 0:
+        base_val = float(base_array)
+    elif base_array.ndim == 1:
+        base_val = float(base_array[0])
+    else:
+        base_val = float(base_array[0, positive_idx]) if base_array.shape[-1] > positive_idx else float(base_array.flat[0])
+
+    return values, base_val, exp_positive
 
 
 def _compute_shap_matrix(
@@ -130,48 +224,24 @@ def _compute_shap_matrix(
     estimator = extract_tree_estimator(model)
     feature_names = list(X.columns) if isinstance(X, pd.DataFrame) else None
     data_mat = X.to_numpy() if isinstance(X, pd.DataFrame) else np.array(X)
+    _validate_input_width(X, feature_names, model, estimator)
+    positive_idx = _positive_class_index(model, estimator)
 
     # 1. Try TreeExplainer (using passed explainer or creating one)
     if explainer is not None:
         try:
             exp = explainer(X)
-            if exp.values.ndim == 3:
-                exp_class1 = exp[:, :, 1]
-                base_val = (
-                    float(exp.base_values[0, 1])
-                    if hasattr(exp.base_values, "ndim") and exp.base_values.ndim > 1
-                    else float(exp.base_values[0])
-                )
-            else:
-                exp_class1 = exp
-                base_val = (
-                    float(exp.base_values[0])
-                    if hasattr(exp.base_values, "__len__")
-                    else float(exp.base_values)
-                )
-            return exp_class1.values, base_val, exp_class1, "exact"
-        except (TypeError, ValueError, AttributeError, Exception) as exc:
+            shap_values, base_val, exp_positive = _extract_positive_class(exp, positive_idx)
+            return shap_values, base_val, exp_positive, "exact"
+        except Exception as exc:
             logger.debug("Cached TreeExplainer invocation failed, trying fresh TreeExplainer: %s", exc)
 
     try:
         tree_explainer = shap.TreeExplainer(estimator)
         exp = tree_explainer(X)
-        if exp.values.ndim == 3:
-            exp_class1 = exp[:, :, 1]
-            base_val = (
-                float(exp.base_values[0, 1])
-                if hasattr(exp.base_values, "ndim") and exp.base_values.ndim > 1
-                else float(exp.base_values[0])
-            )
-        else:
-            exp_class1 = exp
-            base_val = (
-                float(exp.base_values[0])
-                if hasattr(exp.base_values, "__len__")
-                else float(exp.base_values)
-            )
-        return exp_class1.values, base_val, exp_class1, "exact"
-    except (TypeError, ValueError, AttributeError, Exception) as exc:
+        shap_values, base_val, exp_positive = _extract_positive_class(exp, positive_idx)
+        return shap_values, base_val, exp_positive, "exact"
+    except Exception as exc:
         logger.debug("TreeExplainer evaluation failed for %s: %s", estimator.__class__.__name__, exc)
 
     # 2. Linear models / Pipelines with LogisticRegression (exact linear attribution)
@@ -189,9 +259,12 @@ def _compute_shap_matrix(
             X_scaled = data_mat
             ref_mean = np.mean(X_scaled, axis=0)
 
-        coefs = clf.coef_[0]
-        shap_vals = (X_scaled - ref_mean) * coefs
+        coefs = np.asarray(clf.coef_[0])
         intercept = float(clf.intercept_[0]) if hasattr(clf, "intercept_") else 0.0
+        if positive_idx == 0:
+            coefs = -coefs
+            intercept = -intercept
+        shap_vals = (X_scaled - ref_mean) * coefs
         exp_obj = shap.Explanation(
             values=shap_vals,
             base_values=intercept,
@@ -206,7 +279,7 @@ def _compute_shap_matrix(
     baseline_prob = 0.5
     base_preds = np.full(n_samples, 0.5)
     if hasattr(model, "predict_proba"):
-        base_preds = model.predict_proba(data_mat)[:, 1]
+        base_preds = model.predict_proba(data_mat)[:, positive_idx]
         baseline_prob = float(np.mean(base_preds))
 
     shap_vals = np.zeros((n_samples, n_feats))
@@ -214,7 +287,7 @@ def _compute_shap_matrix(
         X_perturbed = data_mat.copy()
         X_perturbed[:, j] = 0.0
         if hasattr(model, "predict_proba"):
-            p_perturbed = model.predict_proba(X_perturbed)[:, 1]
+            p_perturbed = model.predict_proba(X_perturbed)[:, positive_idx]
             shap_vals[:, j] = base_preds - p_perturbed
 
     exp_obj = shap.Explanation(
@@ -356,10 +429,11 @@ def run_explanation(
 
     # 6. Local Waterfall Plot: False Positive Customer (predicted churn, actually retained)
     y_arr = y_sample.to_numpy()
+    positive_idx = _positive_class_index(model, estimator)
     if hasattr(model, "predict_proba"):
-        probs = model.predict_proba(X_sample)[:, 1]
+        probs = model.predict_proba(X_sample)[:, positive_idx]
     elif hasattr(estimator, "predict_proba"):
-        probs = estimator.predict_proba(X_sample.to_numpy())[:, 1]
+        probs = estimator.predict_proba(X_sample.to_numpy())[:, positive_idx]
     else:
         probs = np.full(len(X_sample), 0.5)
 
@@ -389,13 +463,40 @@ def run_explanation(
     )
 
 
+def _describe_driver(parent: str, value: float) -> str:
+    """Build a plain-language sentence for one signed parent-feature contribution."""
+    label = DRIVER_LABELS.get(parent, parent)
+    direction = "increases" if value > 0 else "reduces"
+    return f"{label} {direction} churn risk (SHAP {value:+.3f})"
+
+
 def explain_customer_instance(
     model: Any,
     customer_features: pd.DataFrame | pd.Series | np.ndarray,
     feature_names: list[str] | None = None,
     explainer: Any | None = None,
+    *,
+    top_k: int | None = None,
 ) -> CustomerExplanation:
-    """Compute local TreeExplainer attribution with signed parent feature aggregation for a single customer."""
+    """Compute local TreeExplainer attribution with signed parent feature aggregation for a single customer.
+
+    Args:
+        model: Fitted classifier or pipeline.
+        customer_features: One customer row as a DataFrame, Series, or 1-D/2-D array.
+        feature_names: Optional feature names; defaults to DataFrame columns or indices.
+        explainer: Optional cached SHAP explainer from :func:`get_or_create_explainer`.
+        top_k: Optional cap on returned risk drivers and protective factors. Raw SHAP
+            values are always returned for every input feature.
+
+    Raises:
+        ValueError: If more than one row is supplied, feature names do not align with
+            the model input width, or ``top_k`` is not a positive integer.
+    """
+    if top_k is not None and (
+        isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0
+    ):
+        raise ValueError(f"top_k must be a positive integer or None, got {top_k!r}")
+
     # Normalize customer_features into 1-row DataFrame
     if isinstance(customer_features, pd.DataFrame):
         if len(customer_features) != 1:
@@ -404,10 +505,18 @@ def explain_customer_instance(
         if feature_names is None:
             feature_names = list(df.columns)
         else:
+            missing = [name for name in feature_names if name not in df.columns]
+            if missing:
+                raise ValueError(f"customer_features is missing features: {missing}")
             df = df[feature_names]
     elif isinstance(customer_features, pd.Series):
         if feature_names is None:
             feature_names = list(customer_features.index)
+        elif len(feature_names) != len(customer_features):
+            raise ValueError(
+                f"feature_names length ({len(feature_names)}) does not match "
+                f"customer features ({len(customer_features)})"
+            )
         df = pd.DataFrame([customer_features.values], columns=feature_names)
     elif isinstance(customer_features, np.ndarray):
         arr = customer_features
@@ -417,17 +526,26 @@ def explain_customer_instance(
             raise ValueError(f"Expected single customer row in numpy array, got shape {arr.shape}")
         if feature_names is None:
             feature_names = [f"feature_{i}" for i in range(arr.shape[1])]
+        elif len(feature_names) != arr.shape[1]:
+            raise ValueError(
+                f"feature_names length ({len(feature_names)}) does not match "
+                f"numpy input width ({arr.shape[1]})"
+            )
         df = pd.DataFrame(arr, columns=feature_names)
     else:
         raise TypeError(f"Unsupported customer_features type: {type(customer_features)}")
 
+    if feature_names is None:
+        feature_names = list(df.columns)
     estimator = extract_tree_estimator(model)
+    _validate_input_width(df, feature_names, model, estimator)
+    positive_idx = _positive_class_index(model, estimator)
 
     # Compute probability prediction
     if hasattr(model, "predict_proba"):
-        churn_prob = float(model.predict_proba(df)[:, 1][0])
+        churn_prob = float(model.predict_proba(df)[:, positive_idx][0])
     elif hasattr(estimator, "predict_proba"):
-        churn_prob = float(estimator.predict_proba(df.to_numpy())[:, 1][0])
+        churn_prob = float(estimator.predict_proba(df.to_numpy())[:, positive_idx][0])
     else:
         churn_prob = 0.0
 
@@ -468,6 +586,16 @@ def explain_customer_instance(
     # Sort protective factors ascending (most negative push away from churn first)
     protective_factors.sort(key=lambda x: x[1])
 
+    if top_k is not None:
+        risk_drivers = risk_drivers[:top_k]
+        protective_factors = protective_factors[:top_k]
+
+    plain_language_drivers = [
+        _describe_driver(parent, value) for parent, value in risk_drivers
+    ] + [
+        _describe_driver(parent, value) for parent, value in protective_factors
+    ]
+
     return CustomerExplanation(
         churn_probability=churn_prob,
         base_value=base_val,
@@ -475,5 +603,6 @@ def explain_customer_instance(
         protective_factors=protective_factors,
         raw_shap_values=raw_shap_values,
         attribution_method=method,
+        plain_language_drivers=plain_language_drivers,
     )
 

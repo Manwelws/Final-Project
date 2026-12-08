@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 from sklearn.ensemble import RandomForestClassifier
 
 from final_project.explainability import (
@@ -77,4 +78,67 @@ def test_explain_customer_instance_non_tree_fallback():
     assert isinstance(explanation, CustomerExplanation)
     assert explanation.attribution_method == "approximate"
     assert len(explanation.raw_shap_values) == 3
+
+
+def _small_churn_model() -> tuple[RandomForestClassifier, list[str], pd.DataFrame]:
+    feature_cols = [
+        "Tenure Months",
+        "Monthly Charges",
+        "Contract_Month-to-month",
+        "Contract_One year",
+        "Contract_Two year",
+        "Internet Service_DSL",
+        "Online Security_No",
+    ]
+    rng = np.random.default_rng(7)
+    X = rng.normal(size=(60, len(feature_cols)))
+    y = rng.integers(0, 2, size=60)
+    clf = RandomForestClassifier(n_estimators=10, random_state=42)
+    clf.fit(X, y)
+    return clf, feature_cols, pd.DataFrame([X[0]], columns=feature_cols)
+
+
+def test_explain_customer_instance_top_k_and_plain_language_drivers():
+    clf, feature_cols, customer_df = _small_churn_model()
+
+    explanation = explain_customer_instance(clf, customer_df, top_k=2)
+
+    assert len(explanation.risk_drivers) <= 2
+    assert len(explanation.protective_factors) <= 2
+    # Raw per-feature values remain complete even when the summary is capped.
+    assert set(explanation.raw_shap_values) == set(feature_cols)
+    assert explanation.plain_language_drivers
+    assert all("churn risk" in sentence for sentence in explanation.plain_language_drivers)
+
+
+@pytest.mark.parametrize("top_k", [0, -1, 1.5, True])
+def test_explain_customer_instance_rejects_invalid_top_k(top_k):
+    clf, _, customer_df = _small_churn_model()
+
+    with pytest.raises(ValueError, match="top_k"):
+        explain_customer_instance(clf, customer_df, top_k=top_k)
+
+
+def test_explain_customer_instance_validates_feature_alignment():
+    clf, _, customer_df = _small_churn_model()
+
+    with pytest.raises(ValueError, match="missing features"):
+        explain_customer_instance(
+            clf,
+            customer_df,
+            feature_names=["Tenure Months", "Unknown Feature"],
+        )
+
+    with pytest.raises(ValueError, match="does not match numpy input width"):
+        explain_customer_instance(
+            clf,
+            customer_df.to_numpy(),
+            feature_names=["Tenure Months"],
+        )
+
+    with pytest.raises(ValueError, match="model expects"):
+        explain_customer_instance(
+            clf,
+            pd.DataFrame([customer_df.iloc[0].to_numpy().tolist() + [0.0]]),
+        )
 

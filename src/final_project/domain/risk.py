@@ -61,10 +61,36 @@ def get_risk_playbook(tier: str) -> RiskTierPlaybook:
         raise ValueError(f"Unknown risk tier: {tier!r}") from exc
 
 
-def classify_risk(probability: float, decision_threshold: float) -> str:
-    """Assign an operational tier from the churn probability and decision threshold."""
-    if probability >= HIGH_RISK_THRESHOLD:
+def classify_risk(
+    probability: float,
+    decision_threshold: float,
+    *,
+    high_risk_threshold: float = HIGH_RISK_THRESHOLD,
+    clamp_high_to_decision_threshold: bool = True,
+) -> str:
+    """Assign an operational tier from the churn probability and decision threshold.
+
+    Args:
+        probability: Predicted churn probability in ``[0, 1]``.
+        decision_threshold: Cost-optimal cutoff used for outreach.
+        high_risk_threshold: Probability at which a customer is labelled ``"High"``.
+            Defaults to :data:`HIGH_RISK_THRESHOLD` (``0.50``).
+        clamp_high_to_decision_threshold: When ``True`` (the default), the effective
+            high-risk boundary becomes ``max(high_risk_threshold, decision_threshold)``
+            so a customer below the outreach cutoff can never be labelled ``"High"``.
+            Pass ``False`` to restore the original legacy band behaviour.
+
+    Returns:
+        ``"High"``, ``"Medium"``, or ``"Low"``.
+    """
+    prob = float(probability)
+    cutoff = float(decision_threshold)
+    effective_high = float(high_risk_threshold)
+    if clamp_high_to_decision_threshold:
+        effective_high = max(effective_high, cutoff)
+
+    if prob >= effective_high:
         return "High"
-    if probability >= decision_threshold:
+    if prob >= cutoff:
         return "Medium"
     return "Low"

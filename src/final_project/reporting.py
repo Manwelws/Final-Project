@@ -1,6 +1,12 @@
 """Reporting and visualization adapters for evaluation reports and diagnostic plots."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
+import csv
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -24,6 +30,340 @@ class EvaluationContext:
     balanced: bool | None = None
     train_samples: int | None = None
     val_samples: int | None = None
+
+
+def _utc_now_iso() -> str:
+    """Return the current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _as_bool(value: Any) -> bool:
+    """Coerce a scalar or string to a boolean, rejecting ambiguous values."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, np.integer)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes"}:
+            return True
+        if normalized in {"false", "0", "no"}:
+            return False
+    raise ValueError(f"cannot interpret {value!r} as a boolean")
+
+
+def _as_bool_or_none(value: Any) -> bool | None:
+    """Coerce an optional boolean-like value, treating blanks and ``None`` as missing."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return _as_bool(value)
+
+
+def _as_float_or_none(value: Any) -> float | None:
+    """Coerce an optional numeric value, treating blanks and ``None`` as missing."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return float(value)
+
+
+def _as_int_or_none(value: Any) -> int | None:
+    """Coerce an optional integer value, treating blanks and ``None`` as missing."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return int(value)
+
+
+@dataclass(frozen=True)
+class WeeklyReport:
+    """Structured weekly monitoring report derived from simulator artifacts.
+
+    The required fields mirror the columns emitted in ``data/drift/drift_metrics.csv``.
+    Optional fields are filled from ``models/retrained/week_N/metrics.json`` when that
+    artifact exists. ``schema_version`` and ``generated_at`` make persisted reports
+    self-describing and safely round-trippable.
+    """
+
+    SCHEMA_VERSION = "1.0"
+
+    week: int
+    n_labeled: int
+    psi_mean: float
+    psi_max: float
+    psi_status: str
+    retrained: bool
+    trigger_reason: str
+    schema_version: str = SCHEMA_VERSION
+    generated_at: str = field(default_factory=_utc_now_iso)
+    never_retrain_auc_reference: float | None = None
+    retrain_model_auc_recent: float | None = None
+    best_retrain_auc: float | None = None
+    auc_on_static_reference: float | None = None
+    sample_decay_rate: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable representation of this report."""
+        return {
+            "schema_version": self.schema_version,
+            "generated_at": self.generated_at,
+            "week": self.week,
+            "n_labeled": self.n_labeled,
+            "psi_mean": self.psi_mean,
+            "psi_max": self.psi_max,
+            "psi_status": self.psi_status,
+            "never_retrain_auc_reference": self.never_retrain_auc_reference,
+            "retrain_model_auc_recent": self.retrain_model_auc_recent,
+            "retrained": self.retrained,
+            "trigger_reason": self.trigger_reason,
+            "best_retrain_auc": self.best_retrain_auc,
+            "auc_on_static_reference": self.auc_on_static_reference,
+            "sample_decay_rate": self.sample_decay_rate,
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        """Serialize this report to JSON."""
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=False)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WeeklyReport:
+        """Build a report from a mapping, validating required weekly fields."""
+        try:
+            week = int(data["week"])
+        except KeyError as exc:
+            raise ValueError("weekly report is missing required field 'week'") from exc
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid weekly report week: {data.get('week')!r}") from exc
+
+        return cls(
+            week=week,
+            n_labeled=int(data.get("n_labeled", 0) or 0),
+            psi_mean=float(data.get("psi_mean", 0.0) or 0.0),
+            psi_max=float(data.get("psi_max", 0.0) or 0.0),
+            psi_status=str(data.get("psi_status", "") or ""),
+            retrained=_as_bool(data.get("retrained", False)),
+            trigger_reason=str(data.get("trigger_reason", "") or ""),
+            schema_version=str(data.get("schema_version", cls.SCHEMA_VERSION)),
+            generated_at=str(data.get("generated_at") or _utc_now_iso()),
+            never_retrain_auc_reference=_as_float_or_none(
+                data.get("never_retrain_auc_reference")
+            ),
+            retrain_model_auc_recent=_as_float_or_none(data.get("retrain_model_auc_recent")),
+            best_retrain_auc=_as_float_or_none(data.get("best_retrain_auc")),
+            auc_on_static_reference=_as_float_or_none(data.get("auc_on_static_reference")),
+            sample_decay_rate=_as_float_or_none(data.get("sample_decay_rate")),
+        )
+
+    @classmethod
+    def from_json(cls, payload: str) -> WeeklyReport:
+        """Deserialize a report from JSON produced by :meth:`to_json`."""
+        data = json.loads(payload)
+        if not isinstance(data, Mapping):
+            raise ValueError("weekly report JSON must decode to an object")
+        return cls.from_dict(data)
+
+    @classmethod
+    def from_drift_row(
+        cls,
+        row: Mapping[str, Any],
+        *,
+        metrics: Mapping[str, Any] | None = None,
+        generated_at: str | None = None,
+    ) -> WeeklyReport:
+        """Build a report from one ``drift_metrics.csv`` row.
+
+        ``metrics`` may contain the matching ``models/retrained/week_N/metrics.json``
+        payload; values in ``row`` take precedence when both are present.
+        """
+        metrics = metrics or {}
+        row_schema_version = row.get("schema_version") or cls.SCHEMA_VERSION
+        row_generated_at = row.get("generated_at") or generated_at or _utc_now_iso()
+
+        never_retrain = _as_float_or_none(row.get("never_retrain_auc_reference"))
+        if never_retrain is None:
+            never_retrain = _as_float_or_none(metrics.get("never_retrain_auc_reference"))
+
+        retrain_recent = _as_float_or_none(row.get("retrain_model_auc_recent"))
+        if retrain_recent is None:
+            retrain_recent = _as_float_or_none(metrics.get("auc_on_recent_live"))
+
+        return cls(
+            week=int(row["week"]),
+            n_labeled=int(row.get("n_labeled", 0) or 0),
+            psi_mean=float(row.get("psi_mean", 0.0) or 0.0),
+            psi_max=float(row.get("psi_max", 0.0) or 0.0),
+            psi_status=str(row.get("psi_status", "") or ""),
+            retrained=_as_bool(row.get("retrained", False)),
+            trigger_reason=str(row.get("trigger_reason", "") or ""),
+            schema_version=str(row_schema_version),
+            generated_at=str(row_generated_at),
+            never_retrain_auc_reference=never_retrain,
+            retrain_model_auc_recent=retrain_recent,
+            best_retrain_auc=_as_float_or_none(row.get("best_retrain_auc")),
+            auc_on_static_reference=_as_float_or_none(
+                metrics.get("auc_on_static_reference")
+            ),
+            sample_decay_rate=_as_float_or_none(metrics.get("sample_decay_rate")),
+        )
+
+
+@dataclass(frozen=True)
+class PipelineReport:
+    """Structured report for one training pipeline run plus its weekly monitoring trail."""
+
+    SCHEMA_VERSION = "1.0"
+
+    pipeline_timestamp: str
+    algorithm: str
+    schema_version: str = SCHEMA_VERSION
+    generated_at: str = field(default_factory=_utc_now_iso)
+    balanced: bool | None = None
+    optimal_threshold: float | None = None
+    cv_auc_mean: float | None = None
+    cv_auc_std: float | None = None
+    train_samples: int | None = None
+    test_samples: int | None = None
+    feature_count: int | None = None
+    model_sha256: str | None = None
+    weeks: list[WeeklyReport] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable representation of this report."""
+        return {
+            "schema_version": self.schema_version,
+            "generated_at": self.generated_at,
+            "pipeline_timestamp": self.pipeline_timestamp,
+            "algorithm": self.algorithm,
+            "balanced": self.balanced,
+            "optimal_threshold": self.optimal_threshold,
+            "cv_auc_mean": self.cv_auc_mean,
+            "cv_auc_std": self.cv_auc_std,
+            "train_samples": self.train_samples,
+            "test_samples": self.test_samples,
+            "feature_count": self.feature_count,
+            "model_sha256": self.model_sha256,
+            "weeks": [week.to_dict() for week in self.weeks],
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        """Serialize this report to JSON."""
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=False)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PipelineReport:
+        """Build a pipeline report from a mapping of metadata and weekly reports."""
+        weeks_payload = data.get("weeks", []) or []
+        weeks: list[WeeklyReport] = []
+        for item in weeks_payload:
+            if isinstance(item, WeeklyReport):
+                weeks.append(item)
+            elif isinstance(item, Mapping):
+                weeks.append(WeeklyReport.from_dict(item))
+            else:
+                raise TypeError(f"unsupported weekly report entry: {type(item).__name__}")
+
+        return cls(
+            pipeline_timestamp=str(data.get("pipeline_timestamp", "") or ""),
+            algorithm=str(data.get("algorithm", "") or ""),
+            schema_version=str(data.get("schema_version", cls.SCHEMA_VERSION)),
+            generated_at=str(data.get("generated_at") or _utc_now_iso()),
+            balanced=_as_bool_or_none(data.get("balanced")),
+            optimal_threshold=_as_float_or_none(data.get("optimal_threshold")),
+            cv_auc_mean=_as_float_or_none(data.get("cv_auc_mean")),
+            cv_auc_std=_as_float_or_none(data.get("cv_auc_std")),
+            train_samples=_as_int_or_none(data.get("train_samples")),
+            test_samples=_as_int_or_none(data.get("test_samples")),
+            feature_count=_as_int_or_none(data.get("feature_count")),
+            model_sha256=(
+                str(data["model_sha256"]) if data.get("model_sha256") is not None else None
+            ),
+            weeks=weeks,
+        )
+
+    @classmethod
+    def from_json(cls, payload: str) -> PipelineReport:
+        """Deserialize a pipeline report from JSON produced by :meth:`to_json`."""
+        data = json.loads(payload)
+        if not isinstance(data, Mapping):
+            raise ValueError("pipeline report JSON must decode to an object")
+        return cls.from_dict(data)
+
+    @classmethod
+    def from_artifacts(
+        cls,
+        metadata_path: Path | str,
+        drift_metrics_path: Path | str,
+        *,
+        retrained_metrics_dir: Path | str | None = None,
+        generated_at: str | None = None,
+    ) -> PipelineReport:
+        """Assemble a pipeline report from committed metadata and simulator outputs."""
+        metadata = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+        if not isinstance(metadata, Mapping):
+            raise ValueError("pipeline metadata JSON must decode to an object")
+
+        weeks = load_weekly_reports(
+            drift_metrics_path,
+            retrained_metrics_dir=retrained_metrics_dir,
+            generated_at=generated_at,
+        )
+        return cls(
+            pipeline_timestamp=str(metadata.get("timestamp", "") or ""),
+            algorithm=str(metadata.get("algorithm", "") or ""),
+            generated_at=generated_at or _utc_now_iso(),
+            balanced=_as_bool_or_none(metadata.get("balanced")),
+            optimal_threshold=_as_float_or_none(metadata.get("optimal_threshold")),
+            cv_auc_mean=_as_float_or_none(metadata.get("cv_auc_mean")),
+            cv_auc_std=_as_float_or_none(metadata.get("cv_auc_std")),
+            train_samples=_as_int_or_none(metadata.get("train_samples")),
+            test_samples=_as_int_or_none(metadata.get("test_samples")),
+            feature_count=_as_int_or_none(metadata.get("feature_count")),
+            model_sha256=(
+                str(metadata["model_sha256"])
+                if metadata.get("model_sha256") is not None
+                else None
+            ),
+            weeks=weeks,
+        )
+
+
+def load_weekly_reports(
+    drift_metrics_path: Path | str,
+    *,
+    retrained_metrics_dir: Path | str | None = None,
+    generated_at: str | None = None,
+) -> list[WeeklyReport]:
+    """Read ``drift_metrics.csv`` and optionally merge per-week retraining metrics.
+
+    Args:
+        drift_metrics_path: CSV written by the simulation runner.
+        retrained_metrics_dir: Directory containing ``week_N/metrics.json`` folders.
+        generated_at: Optional shared timestamp for every weekly report.
+    """
+    path = Path(drift_metrics_path)
+    metrics_root = Path(retrained_metrics_dir) if retrained_metrics_dir is not None else None
+    stamp = generated_at or _utc_now_iso()
+
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        reports: list[WeeklyReport] = []
+        for row in reader:
+            if not row.get("week"):
+                continue
+            week = int(row["week"])
+            metrics: Mapping[str, Any] = {}
+            if metrics_root is not None:
+                metrics_file = metrics_root / f"week_{week}" / "metrics.json"
+                if metrics_file.exists():
+                    payload = json.loads(metrics_file.read_text(encoding="utf-8"))
+                    if isinstance(payload, Mapping):
+                        metrics = payload
+            reports.append(
+                WeeklyReport.from_drift_row(
+                    row,
+                    metrics=metrics,
+                    generated_at=stamp,
+                )
+            )
+    return reports
 
 
 _SHAP_FIGURES: tuple[tuple[str, str], ...] = (

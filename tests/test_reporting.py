@@ -1,12 +1,19 @@
 """Tests for evaluation report generation and backward compatibility."""
 
 from types import SimpleNamespace
+import json
 import numpy as np
 import pytest
 
 from final_project.domain.cost import CostMatrix
 from final_project.evaluation import optimize_threshold
-from final_project.reporting import EvaluationContext, generate_evaluation_report
+from final_project.reporting import (
+    EvaluationContext,
+    PipelineReport,
+    WeeklyReport,
+    generate_evaluation_report,
+    load_weekly_reports,
+)
 
 
 def _make_opt_result():
@@ -252,6 +259,156 @@ def test_report_computes_dynamic_split_percentages_when_val_samples_is_zero(tmp_
     assert "20 customers (20% stratified split)" in exec_summary
     assert "(70%)" not in exec_summary
     assert "(10%)" not in exec_summary
+
+
+def test_weekly_report_round_trips_through_json():
+    report = WeeklyReport.from_drift_row(
+        {
+            "week": "3",
+            "n_labeled": "749",
+            "psi_mean": "0.0019",
+            "psi_max": "0.0231",
+            "psi_status": "Stable",
+            "never_retrain_auc_reference": "0.8363",
+            "retrain_model_auc_recent": "0.9702",
+            "retrained": "True",
+            "trigger_reason": "initial training",
+            "best_retrain_auc": "0.9702",
+        },
+        generated_at="2026-12-03T00:00:00+00:00",
+    )
+
+    assert report.schema_version == "1.0"
+    assert report.generated_at == "2026-12-03T00:00:00+00:00"
+    assert report.week == 3
+    assert report.n_labeled == 749
+    assert report.retrained is True
+    assert report.best_retrain_auc == pytest.approx(0.9702)
+
+    payload = report.to_json()
+    assert json.loads(payload)["schema_version"] == "1.0"
+    assert WeeklyReport.from_json(payload) == report
+
+
+def test_weekly_report_merges_retraining_metrics_and_blanks():
+    report = WeeklyReport.from_drift_row(
+        {
+            "week": "5",
+            "n_labeled": "2545",
+            "psi_mean": "0.2288",
+            "psi_max": "4.3499",
+            "psi_status": "Significant Shift (Drift Detected)",
+            "never_retrain_auc_reference": "",
+            "retrain_model_auc_recent": "",
+            "retrained": "False",
+            "trigger_reason": "monitoring",
+            "best_retrain_auc": "",
+        },
+        metrics={
+            "never_retrain_auc_reference": 0.8363,
+            "auc_on_recent_live": 0.863,
+            "auc_on_static_reference": 0.834,
+            "sample_decay_rate": 0.85,
+        },
+        generated_at="2026-12-03T00:00:00+00:00",
+    )
+
+    assert report.retrained is False
+    assert report.never_retrain_auc_reference == pytest.approx(0.8363)
+    assert report.retrain_model_auc_recent == pytest.approx(0.863)
+    assert report.auc_on_static_reference == pytest.approx(0.834)
+    assert report.sample_decay_rate == pytest.approx(0.85)
+    assert report.best_retrain_auc is None
+
+
+def test_weekly_report_rejects_missing_week():
+    with pytest.raises(ValueError, match="missing required field 'week'"):
+        WeeklyReport.from_dict({"n_labeled": 0})
+
+
+def _write_pipeline_artifacts(tmp_path):
+    """Write a minimal metadata file plus drift CSV for schema tests."""
+    metadata = {
+        "timestamp": "2026-11-27T08:00:34.519657+00:00",
+        "algorithm": "RandomForestClassifier",
+        "balanced": False,
+        "optimal_threshold": 0.1,
+        "cv_auc_mean": 0.8404,
+        "cv_auc_std": 0.0061,
+        "train_samples": 5634,
+        "test_samples": 1409,
+        "feature_count": 27,
+        "model_sha256": "abc123",
+    }
+    metadata_path = tmp_path / "metadata.json"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    drift_path = tmp_path / "drift_metrics.csv"
+    drift_path.write_text(
+        "week,n_labeled,psi_mean,psi_max,psi_status,never_retrain_auc_reference,"
+        "retrain_model_auc_recent,retrained,trigger_reason,best_retrain_auc\n"
+        "1,0,0.0027,0.0275,Stable,,,False,awaiting label release,\n"
+        "3,749,0.0019,0.0231,Stable,0.8363,0.9702,True,initial training,0.9702\n",
+        encoding="utf-8",
+    )
+
+    retrained_dir = tmp_path / "retrained"
+    week_dir = retrained_dir / "week_3"
+    week_dir.mkdir(parents=True)
+    (week_dir / "metrics.json").write_text(
+        json.dumps(
+            {
+                "week": 3,
+                "trigger": "initial training",
+                "auc_on_recent_live": 0.9702,
+                "auc_on_static_reference": 0.8302,
+                "sample_decay_rate": 0.85,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return metadata_path, drift_path, retrained_dir
+
+
+def test_load_weekly_reports_reads_csv_and_merges_retrain_artifacts(tmp_path):
+    _, drift_path, retrained_dir = _write_pipeline_artifacts(tmp_path)
+
+    reports = load_weekly_reports(
+        drift_path,
+        retrained_metrics_dir=retrained_dir,
+        generated_at="2026-12-03T00:00:00+00:00",
+    )
+
+    assert [report.week for report in reports] == [1, 3]
+    assert reports[0].retrained is False
+    assert reports[0].never_retrain_auc_reference is None
+    assert reports[1].retrained is True
+    assert reports[1].auc_on_static_reference == pytest.approx(0.8302)
+    assert reports[1].sample_decay_rate == pytest.approx(0.85)
+    assert all(report.generated_at == "2026-12-03T00:00:00+00:00" for report in reports)
+
+
+def test_pipeline_report_from_artifacts_and_json_round_trip(tmp_path):
+    metadata_path, drift_path, retrained_dir = _write_pipeline_artifacts(tmp_path)
+
+    report = PipelineReport.from_artifacts(
+        metadata_path,
+        drift_path,
+        retrained_metrics_dir=retrained_dir,
+        generated_at="2026-12-03T00:00:00+00:00",
+    )
+
+    assert report.schema_version == "1.0"
+    assert report.algorithm == "RandomForestClassifier"
+    assert report.balanced is False
+    assert report.optimal_threshold == pytest.approx(0.10)
+    assert report.feature_count == 27
+    assert len(report.weeks) == 2
+
+    payload = report.to_json()
+    restored = PipelineReport.from_json(payload)
+    assert restored == report
+    assert restored.weeks[1].week == 3
 
 
 

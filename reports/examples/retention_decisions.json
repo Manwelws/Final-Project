@@ -1,0 +1,240 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-03T12:32:14.766852+00:00",
+  "policy": {
+    "mode": "budget_constrained",
+    "decision_threshold": 0.1,
+    "budget": 5,
+    "cost_fn": 200.0,
+    "cost_fp": 20.0,
+    "offer_cost": 20.0,
+    "saved_value": 200.0
+  },
+  "decisions": [
+    {
+      "customer_id": "row_0000",
+      "probability": 0.77,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0001",
+      "probability": 0.88,
+      "risk_category": "High",
+      "action": "offer_retention",
+      "expected_cost": -156.0,
+      "expected_benefit": 156.0,
+      "reason": "rank 3 of 25 by expected benefit (budget 5)"
+    },
+    {
+      "customer_id": "row_0002",
+      "probability": 0.83,
+      "risk_category": "High",
+      "action": "offer_retention",
+      "expected_cost": -146.0,
+      "expected_benefit": 146.0,
+      "reason": "rank 5 of 25 by expected benefit (budget 5)"
+    },
+    {
+      "customer_id": "row_0003",
+      "probability": 0.69,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0004",
+      "probability": 0.71,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0005",
+      "probability": 0.13,
+      "risk_category": "Medium",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0006",
+      "probability": 0.96,
+      "risk_category": "High",
+      "action": "offer_retention",
+      "expected_cost": -172.0,
+      "expected_benefit": 172.0,
+      "reason": "rank 1 of 25 by expected benefit (budget 5)"
+    },
+    {
+      "customer_id": "row_0007",
+      "probability": 0.77,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0008",
+      "probability": 0.65,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0009",
+      "probability": 0.85,
+      "risk_category": "High",
+      "action": "offer_retention",
+      "expected_cost": -150.0,
+      "expected_benefit": 150.0,
+      "reason": "rank 4 of 25 by expected benefit (budget 5)"
+    },
+    {
+      "customer_id": "row_0010",
+      "probability": 0.68,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0011",
+      "probability": 0.58,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0012",
+      "probability": 0.16,
+      "risk_category": "Medium",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0013",
+      "probability": 0.81,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0014",
+      "probability": 0.82,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0015",
+      "probability": 0.3,
+      "risk_category": "Medium",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0016",
+      "probability": 0.39,
+      "risk_category": "Medium",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0017",
+      "probability": 0.68,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0018",
+      "probability": 0.6,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0019",
+      "probability": 0.91,
+      "risk_category": "High",
+      "action": "offer_retention",
+      "expected_cost": -162.0,
+      "expected_benefit": 162.0,
+      "reason": "rank 2 of 25 by expected benefit (budget 5)"
+    },
+    {
+      "customer_id": "row_0020",
+      "probability": 0.79,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0021",
+      "probability": 0.68,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0022",
+      "probability": 0.66,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0023",
+      "probability": 0.74,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    },
+    {
+      "customer_id": "row_0024",
+      "probability": 0.62,
+      "risk_category": "High",
+      "action": "monitor",
+      "expected_cost": 0.0,
+      "expected_benefit": 0.0,
+      "reason": "outside budget of 5 or below decision threshold"
+    }
+  ]
+}
