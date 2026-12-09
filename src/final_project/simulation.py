@@ -350,15 +350,17 @@ class SimulationRunner:
             f"Production model artifact not found in {self.models_dir}. Run 'churn train' first."
         )
 
-    def _setup_directories(self) -> tuple[Path, Path, Path]:
+    def _setup_directories(self) -> tuple[Path, Path, Path, Path]:
         live_feat_dir = self.live_dir / "features"
         live_label_dir = self.live_dir / "labels"
         live_pend_dir = self.live_dir / "pending"
+        live_prediction_dir = self.live_dir / "predictions"
         if self.save_artifacts:
             for d in [
                 live_feat_dir,
                 live_label_dir,
                 live_pend_dir,
+                live_prediction_dir,
                 self.reference_dir,
                 self.retraining_dir,
                 self.drift_dir,
@@ -369,10 +371,10 @@ class SimulationRunner:
             for stale_dir in self.retraining_dir.glob("week_*"):
                 if stale_dir.is_dir():
                     shutil.rmtree(stale_dir)
-            for live_subdir in (live_feat_dir, live_label_dir, live_pend_dir):
+            for live_subdir in (live_feat_dir, live_label_dir, live_pend_dir, live_prediction_dir):
                 for stale_csv in live_subdir.glob("week_*.csv"):
                     stale_csv.unlink()
-        return live_feat_dir, live_label_dir, live_pend_dir
+        return live_feat_dir, live_label_dir, live_pend_dir, live_prediction_dir
 
     def _prepare_stream(self) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
         """Load features, partition disjoint baseline/reference/population, and inject weekly drift."""
@@ -395,10 +397,17 @@ class SimulationRunner:
         weekly_batches = self.engine.inject_drift(weekly_batches)
 
         master = pd.concat(weekly_batches, ignore_index=True)
+        # A customer may legitimately return in later weeks. Give every weekly
+        # observation its own immutable ID so delayed labels map to the exact
+        # prediction made when that observation first arrived.
+        master["simulation_row_id"] = np.arange(len(master), dtype=np.int64)
         self._log(f"Total weekly records (with returning duplicates): {len(master)}")
         self._log(f"Unique customers: {master['customer_id'].nunique()}")
 
-        meta_cols = ["customer_id", "Churn Value", "feature_available_week", "label_release_week"]
+        meta_cols = [
+            "customer_id", "Churn Value", "feature_available_week",
+            "label_release_week", "simulation_row_id",
+        ]
         feature_cols = [c for c in master.columns if c not in meta_cols]
         return baseline, reference, master, feature_cols
 
@@ -422,7 +431,7 @@ class SimulationRunner:
     def run(self) -> SimulationRunResults:
         """Run the multi-week streaming simulation with strict prequential scoring."""
         base_production_model = self._resolve_base_model()
-        live_feat_dir, live_label_dir, live_pend_dir = self._setup_directories()
+        live_feat_dir, live_label_dir, live_pend_dir, live_prediction_dir = self._setup_directories()
         baseline, reference, master, feature_cols = self._prepare_stream()
 
         X_ref = reference[feature_cols].copy()
@@ -449,47 +458,90 @@ class SimulationRunner:
         drift_metrics: list[dict[str, Any]] = []
         retrained_weeks: list[int] = []
         weekly_psi: dict[str, dict[str, float]] = {}
+        # Predictions are captured at feature-arrival time and held until the
+        # corresponding labels are released. This prevents a later model version
+        # from retrospectively scoring an older batch.
+        prediction_history: dict[int, tuple[float, float]] = {}
         prequential_history: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
-        for week in range(1, self.config.n_weeks + 1):
+        # Run the feature stream for n_weeks, then keep the clock running for
+        # label_delay_weeks so the final feature batches can receive their labels.
+        total_timeline_weeks = self.config.n_weeks + self.config.label_delay_weeks
+        for week in range(1, total_timeline_weeks + 1):
             self._log(f"\n{'='*60}\nSIMULATION WEEK {week}\n{'='*60}")
 
-            # 1. Release features for week
-            week_features = master[
-                master["feature_available_week"] == week
-            ][feature_cols + ["customer_id"]]
+            # 1. Features arrive. Score immediately with the model versions that
+            # are active at this point in simulated time.
+            week_rows = master[master["feature_available_week"] == week].copy()
+            week_features = week_rows[feature_cols + ["customer_id", "simulation_row_id"]]
+            X_week = week_rows[feature_cols]
+            if len(week_rows):
+                pred_retrain_at_arrival = model_retrain.predict_proba(X_week)[:, 1]
+                pred_never_at_arrival = model_never.predict_proba(X_week)[:, 1]
+                for row_id, pred_ret, pred_nev in zip(
+                    week_rows["simulation_row_id"],
+                    pred_retrain_at_arrival,
+                    pred_never_at_arrival,
+                ):
+                    prediction_history[int(row_id)] = (float(pred_ret), float(pred_nev))
+            else:
+                pred_retrain_at_arrival = np.array([], dtype=float)
+                pred_never_at_arrival = np.array([], dtype=float)
 
-            if self.save_artifacts:
+            if self.save_artifacts and len(week_rows):
                 week_features.to_csv(live_feat_dir / f"week_{week}_features.csv", index=False)
-                week_features.copy().to_csv(live_pend_dir / f"week_{week}_pending.csv", index=False)
+                pending_output = week_features.copy()
+                pending_output["prediction_retrain_model"] = pred_retrain_at_arrival
+                pending_output["prediction_never_retrain_model"] = pred_never_at_arrival
+                pending_output.to_csv(live_pend_dir / f"week_{week}_pending.csv", index=False)
+                prediction_output = pending_output[[
+                    "customer_id", "simulation_row_id",
+                    "prediction_retrain_model", "prediction_never_retrain_model",
+                ]]
+                prediction_output.to_csv(
+                    live_prediction_dir / f"week_{week}_predictions.csv", index=False
+                )
 
-            # 2. Unsupervised PSI Drift Monitor
-            psi_info = self.monitor.evaluate_unsupervised_drift(
-                reference[feature_cols], week_features[feature_cols]
-            )
-            psi_mean = psi_info["psi_mean"]
-            psi_max = psi_info["psi_max"]
-            psi_status = psi_info["psi_status"]
-            if "feature_psi" in psi_info:
+            # 2. Unsupervised PSI monitoring runs only while new feature batches
+            # arrive. The final timeline weeks are label-drain weeks, not new data.
+            if len(week_rows):
+                psi_info = self.monitor.evaluate_unsupervised_drift(
+                    reference[feature_cols], week_features[feature_cols]
+                )
+                psi_mean = psi_info["psi_mean"]
+                psi_max = psi_info["psi_max"]
+                psi_status = psi_info["psi_status"]
                 weekly_psi[f"Week {week}"] = psi_info["feature_psi"]
-            self._log(f"  Unsupervised Drift Monitor (PSI): mean={psi_mean:.4f}, max={psi_max:.4f} [{psi_status}]")
+                self._log(f"  Unsupervised Drift Monitor (PSI): mean={psi_mean:.4f}, max={psi_max:.4f} [{psi_status}]")
+            else:
+                psi_mean = 0.0
+                psi_max = 0.0
+                psi_status = "No new feature batch (label drain)"
+                self._log("  No new features; processing delayed labels only.")
 
-            # 3. Release delayed labels
-            release_week = week - self.config.label_delay_weeks
-            if release_week >= 1:
-                week_labels = master[
-                    master["feature_available_week"] == release_week
-                ][["customer_id", "Churn Value"]].copy()
+            # 3. Release only labels whose configured delay has elapsed. Join
+            # those labels to the predictions saved at feature-arrival time.
+            released_batch = master[master["label_release_week"] == week].copy()
+            if len(released_batch):
+                release_week = int(released_batch["feature_available_week"].iloc[0])
+                released_batch["prediction_retrain_model"] = released_batch["simulation_row_id"].map(
+                    lambda row_id: prediction_history[int(row_id)][0]
+                )
+                released_batch["prediction_never_retrain_model"] = released_batch["simulation_row_id"].map(
+                    lambda row_id: prediction_history[int(row_id)][1]
+                )
                 if self.save_artifacts:
-                    week_labels.to_csv(live_label_dir / f"week_{release_week}_labels.csv", index=False)
+                    released_batch[[
+                        "customer_id", "simulation_row_id", "Churn Value",
+                        "prediction_retrain_model", "prediction_never_retrain_model",
+                    ]].to_csv(live_label_dir / f"week_{release_week}_labels.csv", index=False)
                     pending_file = live_pend_dir / f"week_{release_week}_pending.csv"
                     if pending_file.exists():
                         pending_file.unlink()
-                self._log(f"  Labels released for week {release_week}")
+                self._log(f"  Labels released for feature week {release_week}")
 
-            # 4. Check available labeled data and newly released batch
+            # 4. Build the supervised history only from labels now available.
             labeled_data = master[master["label_release_week"] <= week].copy()
-            released_batch = master[master["label_release_week"] == week].copy()
             n_labeled = len(labeled_data)
             self._log(f"  Labeled samples available: {n_labeled} (newly released: {len(released_batch)})")
 
@@ -510,12 +562,12 @@ class SimulationRunner:
                 })
                 continue
 
-            # 5. Strict prequential scoring (test-then-train): score released_batch FIRST
-            # BEFORE it enters any retraining fit, eliminating in-sample/post-retrain leakage.
-            X_rel = released_batch[feature_cols]
+            # 5. Evaluate predictions made at feature-arrival time. The key is
+            # the label-release week, so rolling windows follow when truth became
+            # observable, not when a later model happened to be active.
             y_rel = released_batch["Churn Value"].values
-            y_pred_ret_rel = model_retrain.predict_proba(X_rel)[:, 1]
-            y_pred_nev_rel = model_never.predict_proba(X_rel)[:, 1]
+            y_pred_ret_rel = released_batch["prediction_retrain_model"].to_numpy(dtype=float)
+            y_pred_nev_rel = released_batch["prediction_never_retrain_model"].to_numpy(dtype=float)
             prequential_history[week] = (y_rel, y_pred_ret_rel, y_pred_nev_rel)
 
             win_weeks = [

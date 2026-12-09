@@ -71,3 +71,28 @@ def test_compute_exponential_sample_weights():
     assert pytest.approx(weights[0], abs=1e-5) == 0.85**4
     # Weights should be monotonically increasing with recency
     assert list(weights) == sorted(weights)
+
+
+def test_calculate_psi_detects_shift_from_constant_reference():
+    reference = np.zeros(100)
+    current = np.ones(100)
+    assert calculate_psi(reference, current) >= 0.25
+
+
+def test_calculate_psi_constant_reference_stays_stable():
+    reference = np.zeros(100)
+    current = np.zeros(100)
+    assert calculate_psi(reference, current) < 0.10
+
+
+def test_calculate_psi_includes_missing_rate_change():
+    reference = np.array([1.0] * 90 + [np.nan] * 10)
+    current = np.array([1.0] * 10 + [np.nan] * 90)
+    assert calculate_psi(reference, current) >= 0.25
+
+
+def test_calculate_psi_validates_parameters():
+    with pytest.raises(ValueError, match="num_bins"):
+        calculate_psi([1, 2], [1, 2], num_bins=0)
+    with pytest.raises(ValueError, match="epsilon"):
+        calculate_psi([1, 2], [1, 2], epsilon=0)

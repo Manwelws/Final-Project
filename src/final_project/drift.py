@@ -11,48 +11,64 @@ def calculate_psi(
     num_bins: int = 10,
     epsilon: float = 1e-4,
 ) -> float:
-    """Calculate Population Stability Index (PSI) between reference and current samples.
+    """Calculate PSI using reference-defined bins, including missing-value drift.
 
-    Threshold interpretation:
-        PSI < 0.10: No significant distribution change (stable)
-        0.10 <= PSI < 0.25: Moderate distribution shift
-        PSI >= 0.25: Significant distribution shift (drift detected)
+    Numeric features are binned using reference quantiles. Missing values are
+    treated as an additional bucket so a change in null rate is not silently
+    discarded. Constant reference features receive dedicated lower/equal/upper
+    buckets, allowing a shift away from the constant value to be detected.
+
+    Common interpretation: <0.10 stable, 0.10-0.25 moderate, >=0.25 significant.
     """
-    ref_arr = np.asarray(reference, dtype=float)
-    curr_arr = np.asarray(current, dtype=float)
+    if num_bins < 1:
+        raise ValueError("num_bins must be >= 1")
+    if epsilon <= 0:
+        raise ValueError("epsilon must be > 0")
 
-    ref_arr = ref_arr[~np.isnan(ref_arr)]
-    curr_arr = curr_arr[~np.isnan(curr_arr)]
-
-    if len(ref_arr) == 0 or len(curr_arr) == 0:
+    ref_arr = np.asarray(reference, dtype=float).reshape(-1)
+    curr_arr = np.asarray(current, dtype=float).reshape(-1)
+    if ref_arr.size == 0 or curr_arr.size == 0:
         return 0.0
 
-    # Determine quantile bins from reference distribution
-    percentiles = np.linspace(0, 100, num_bins + 1)
-    bin_edges = np.percentile(ref_arr, percentiles)
-    bin_edges = np.unique(bin_edges)
+    ref_missing = ~np.isfinite(ref_arr)
+    curr_missing = ~np.isfinite(curr_arr)
+    ref_values = ref_arr[~ref_missing]
+    curr_values = curr_arr[~curr_missing]
 
-    # Fallback if quantiles collapse due to low feature cardinality
-    if len(bin_edges) < 2:
-        bin_edges = np.linspace(np.min(ref_arr), np.max(ref_arr), num_bins + 1)
-        bin_edges = np.unique(bin_edges)
-        if len(bin_edges) < 2:
-            # Single distinct value in reference
-            val = ref_arr[0]
-            bin_edges = np.array([val - 1e-5, val + 1e-5])
+    # Keep a final bucket for missing values, even when one side has none.
+    if ref_values.size == 0:
+        n_numeric_bins = 1
+        ref_counts = np.array([0.0])
+        curr_counts = np.array([float(curr_values.size)])
+    else:
+        quantiles = np.linspace(0, 100, num_bins + 1)
+        edges = np.unique(np.percentile(ref_values, quantiles))
+        if edges.size == 1:
+            value = float(edges[0])
+            tolerance = max(abs(value) * 1e-6, 1e-6)
+            edges = np.array(
+                [-np.inf, value - tolerance, value + tolerance, np.inf],
+                dtype=float,
+            )
+        elif edges.size == 2:
+            midpoint = float(edges.mean())
+            edges = np.array([-np.inf, midpoint, np.inf], dtype=float)
+        else:
+            # Quantile edges may collapse for low-cardinality features. Unique
+            # edges are sufficient; infinite outer bounds capture unseen values.
+            edges = edges.astype(float)
+        if edges.size > 2:
+            edges[0] = -np.inf
+            edges[-1] = np.inf
+        ref_counts, _ = np.histogram(ref_values, bins=edges)
+        curr_counts, _ = np.histogram(curr_values, bins=edges)
+        n_numeric_bins = len(ref_counts)
 
-    # Extend outer boundaries to cover extreme or unseen values
-    bin_edges[0] = -np.inf
-    bin_edges[-1] = np.inf
-
-    ref_counts, _ = np.histogram(ref_arr, bins=bin_edges)
-    curr_counts, _ = np.histogram(curr_arr, bins=bin_edges)
-
-    # Apply Laplace smoothing to avoid division by zero and log of zero
-    n_bins = len(ref_counts)
+    ref_counts = np.append(ref_counts.astype(float), float(ref_missing.sum()))
+    curr_counts = np.append(curr_counts.astype(float), float(curr_missing.sum()))
+    n_bins = n_numeric_bins + 1
     p_ref = (ref_counts + epsilon) / (len(ref_arr) + epsilon * n_bins)
     q_curr = (curr_counts + epsilon) / (len(curr_arr) + epsilon * n_bins)
-
     psi_val = np.sum((q_curr - p_ref) * np.log(q_curr / p_ref))
     return float(max(0.0, psi_val))
 

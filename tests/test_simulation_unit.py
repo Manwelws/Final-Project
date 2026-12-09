@@ -216,6 +216,12 @@ def test_prequential_scoring_zero_leakage_live_baseline_and_non_mutation(tmp_pat
     results = runner.run()
     df = results.drift_metrics
 
+    # Eight feature weeks plus a two-week delayed-label drain period.
+    assert len(df) == cfg.n_weeks + cfg.label_delay_weeks
+    assert df.loc[df["week"] > cfg.n_weeks, "psi_status"].eq(
+        "No new feature batch (label drain)"
+    ).all()
+
     # Non-mutation when save_artifacts=False
     assert not live_dir.exists()
     assert not ref_dir.exists()
@@ -298,3 +304,45 @@ def test_save_artifacts_cleans_stale_week_directories(tmp_path):
     assert not (live_dir / "features" / "week_99_features.csv").exists()
     assert (drift_dir / "drift_metrics.csv").exists()
 
+
+
+def test_delayed_labels_keep_predictions_made_when_features_arrived(tmp_path):
+    """A later model version must not rescore an older feature batch at label time."""
+    from sklearn.linear_model import LogisticRegression
+
+    data_dir = tmp_path / "processed"
+    _write_synthetic_stream_dataset(data_dir, n_samples=1600)
+    live_dir = tmp_path / "live"
+    cfg = SimulationConfig(
+        n_weeks=4,
+        label_delay_weeks=2,
+        min_labels_for_retrain=10_000,  # disable retraining in this contract test
+        drift_start_week=3,
+        random_state=42,
+    )
+    runner = SimulationRunner(
+        config=cfg,
+        base_model=LogisticRegression(max_iter=500),
+        data_dir=data_dir,
+        live_dir=live_dir,
+        reference_dir=tmp_path / "reference",
+        retraining_dir=tmp_path / "retrained",
+        drift_dir=tmp_path / "drift",
+        save_artifacts=True,
+        verbose=False,
+    )
+    results = runner.run()
+
+    prediction_log = pd.read_csv(live_dir / "predictions" / "week_1_predictions.csv")
+    released = pd.read_csv(live_dir / "labels" / "week_1_labels.csv")
+    expected = prediction_log.set_index("simulation_row_id")["prediction_retrain_model"]
+    actual = released.set_index("simulation_row_id")["prediction_retrain_model"]
+    pd.testing.assert_series_equal(
+        expected.sort_index(), actual.sort_index(), check_names=False
+    )
+
+    # Four feature weeks plus two label-drain weeks; the last feature batch's
+    # labels become observable in the final timeline week.
+    assert len(results.drift_metrics) == 6
+    assert results.drift_metrics.iloc[-1]["week"] == 6
+    assert results.drift_metrics.iloc[-1]["n_labeled"] > 0
